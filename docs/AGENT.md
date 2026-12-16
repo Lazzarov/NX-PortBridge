@@ -102,6 +102,16 @@ switch_step(project, run, touch=[0.2, 0.56], to=[0.8, 0.56], frames=15)
 
 ## 5. Обработай сбой
 
+Для новых функций пересобери тестовый порт с SDK 0.4.0. Для перехвата исключений C++ используй `enable_portbridge(my_game CXX)` и сохрани ELF от этой сборки. Монитор включается после первого вызова `pb_input`, `pb_buttons`, `pb_progress` или `pb_presented`. По умолчанию после 120 секунд без прогресса он сохраняет причину и просит игру штатно выйти. Для долгой загрузки с неизвестной длительностью добавь `pb_progress()` в точки реального прогресса или укажи `stall_seconds` при запуске. Ноль отключает только контроль зависания. Таймер общей длительности `seconds` работает отдельно. Нельзя автоматически повторять игру, чей запуск или завершение не подтверждены.
+
+- При `paused_or_background` учитывай потерю фокуса или явную паузу в игре. При `watchdog_stop_requested` поток монитора уже запросил выход. Забери доступные результаты даже если игровой поток ещё не ответил.
+- При `stalled`, `exception` или ненулевом коде сначала проверь `switch_resume` и `switch_bundle(run)`. Сверь стек с соответствующим ELF. Если `launcher=true` и прежний тест завершён, исправляй причину и запускай следующую сборку. При `interrupted` и `launcher=false` проверь состояние повторно. Если Horizon закрыла весь процесс, нужно снова открыть лаунчер. Не выключай USB.
+- На Windows запуск через мост 0.4.0 создаёт отдельный процесс наблюдения, который продолжает работать и после тайм-аута клиента. При ошибке он забирает данные этого прогона и формирует `diagnostics.json`. При запуске без ожидания проверь поле `observer` в ответе. Автосбор прекращается после завершения теста либо длительной недоступности USB. Запуск после переподключения не повторяется.
+- Для воспроизведения ошибки на свежей сборке открой ту же сцену. Вызови `switch_replay(project, run, source_run, count=10)`. Воспроизводятся только подтверждённые кадром шаги. Для сравнения используй `switch_compare(before, after)`. Проверяй число замеров, сцену и сопоставимость нагрузки.
+- Для тестовых сохранений выбери отдельный профиль внутри `data/test-saves/`. Сначала останови тест и дождись готовности лаунчера. `switch_save_backup(project, profile)` создаст проверенную копию на ПК. `switch_save_restore(project, backup_id, profile)` требует новое свободное имя профиля. Оригинальные сохранения пользователя не трогай.
+
+[Отчёты и повтор действий](DIAGNOSTICS.md) · [Профили для тестов](TEST_SAVES.md) · [Подключение SDK](SDK.md)
+
 | Ситуация | Действие |
 |---|---|
 | Тайм-аут клиента или обрыв USB | Сначала `switch_status`. Сопоставь ID с `reports/<run>/request.json` и выполни `switch_collect` с исходным ID. Избегай повторной отправки команды, пока её результат неизвестен. |
@@ -142,6 +152,11 @@ SHA-256 NRO, build_id, соответствующий ELF
 | `switch_history(project)` | `history PROJECT` |
 | `switch_resume(project, run)` | `resume PROJECT RUN` |
 | `switch_health(project, run)` | `health PROJECT RUN` |
+| `switch_bundle(run)` | `bundle RUN` |
+| `switch_compare(before, after)` | `compare BEFORE AFTER` |
+| `switch_replay(project, run, source_run, count)` | `replay PROJECT RUN SOURCE_RUN --count 10` |
+| `switch_save_backup(project, profile)` | `save-backup PROJECT PROFILE` |
+| `switch_save_restore(project, backup_id, profile)` | `save-restore PROJECT BACKUP_ID PROFILE` |
 | `switch_verify(project, run)` | `verify PROJECT RUN` |
 | `switch_tail(project, run, name, offset)` | `tail PROJECT RUN --name game.log --offset 0` |
 | `switch_wait(project, run, timeout)` | `wait PROJECT RUN --timeout 120` |

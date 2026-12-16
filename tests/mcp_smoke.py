@@ -1,6 +1,7 @@
 """Launch the same server from each exported format. Never start a test on the console."""
 import asyncio
 import base64
+import json
 import secrets
 from pathlib import Path
 import sys
@@ -41,7 +42,8 @@ async def check(kind, cwd):
                     "switch_report", "switch_selftest", "switch_run", "switch_guide",
                     "switch_step", "switch_pc_guard", "switch_sync", "switch_storage", "switch_tail",
                     "switch_history", "switch_restart", "switch_resume", "switch_wait", "switch_verify",
-                    "switch_health"} <= tools
+                    "switch_health", "switch_bundle", "switch_compare", "switch_replay",
+                    "switch_save_backup", "switch_save_restore"} <= tools
             assert all(name in guide.content[0].text for name in tools)
             resources = await session.list_resources()
             uri = next(r.uri for r in resources.resources if str(r.uri) == clients.GUIDE_URI)
@@ -70,7 +72,12 @@ async def check(kind, cwd):
                 frame = await session.call_tool("switch_frame", {"run": run})
                 assert not frame.isError and frame.content[0].mimeType == "image/png"
                 assert base64.b64decode(frame.content[0].data).startswith(b"\x89PNG")
+                bundle = await session.call_tool("switch_bundle", {"run": run})
+                assert not bundle.isError
+                data = bundle.structuredContent or json.loads(bundle.content[0].text)
+                assert data["metrics"]["probe"]["last"] == 240
             finally:
+                (folder / "diagnostics.json").unlink(missing_ok=True)
                 (folder / "metrics.tsv").unlink(missing_ok=True)
                 (folder / "frame.ppm").unlink(missing_ok=True)
                 folder.rmdir()

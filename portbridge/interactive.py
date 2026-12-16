@@ -6,7 +6,7 @@ import math
 import tempfile
 import time
 
-from . import reports, transport
+from . import reports, transport, diagnostics
 from .protocol import ID, PROJECT
 
 BUTTONS = "A B X Y STICKL STICKR L R ZL ZR PLUS MINUS LEFT UP RIGHT DOWN".split()
@@ -57,6 +57,8 @@ def step(project, run, buttons=(), frames=1, timeout=30, *, left=None, right=Non
         with tempfile.TemporaryDirectory(prefix="pb-step-") as work:
             source = Path(work) / "input.txt"
             source.write_bytes((message + "\n").encode("ascii"))
+            diagnostics.record(run, "step", project=project, snapshot=token, buttons=list(buttons),
+                               frames=frames, left=left, right=right, touch=touch, to=to)
             transport.command("put", project, f"pb-{run}.cmd", source)
         remote = f"runs/{run}/{token}.ppm"
         deadline = time.monotonic() + timeout
@@ -73,5 +75,35 @@ def step(project, run, buttons=(), frames=1, timeout=30, *, left=None, right=Non
         else:
             raise TimeoutError(f"No reply. Input may have been applied. Check {remote} before retrying.")
     image = reports.save_frame(run, token, output, "step")
+    diagnostics.record(run, "frame", project=project, snapshot=token)
     return dict(project=project, run=run, buttons=list(buttons), frames=frames, snapshot=token,
                 png=str(image), remote=remote)
+
+
+def replay(project, run, source_run, count=10):
+    """Replay confirmed requests once, only in a distinct test of the same project."""
+    if not PROJECT.fullmatch(project) or not ID.fullmatch(run) or not ID.fullmatch(source_run):
+        raise ValueError("Invalid project or run")
+    if source_run == run or type(count) is not int or not 1 <= count <= 100:
+        raise ValueError("Choose a different source run and a count in 1..100")
+    for selected in (source_run, run):
+        request = reports.artifact(selected, "request.json")
+        if request.stat().st_size > 32768:
+            raise ValueError("Invalid cached request")
+        spec = json.loads(request.read_text(encoding="utf-8"))
+        if spec.get("project") != project or spec.get("run") != selected:
+            raise ValueError("Replay requires two runs of the same project")
+    steps = diagnostics.steps(source_run)
+    if not steps:
+        raise ValueError("No confirmed steps in the source run")
+    results = []
+    with transport.lock(wait=False, name="replay.lock"):
+        for item in steps[:count]:
+            try:
+                result = step(project, run, **item)
+            except (OSError, RuntimeError, ValueError) as err:
+                raise RuntimeError(f"Replay stopped after {len(results)} confirmations. "
+                                   f"Inspect the run before retrying. {err}") from err
+            results.append(result["snapshot"])
+    return dict(project=project, run=run, source_run=source_run, available=len(steps),
+                confirmed=len(results), snapshots=results)

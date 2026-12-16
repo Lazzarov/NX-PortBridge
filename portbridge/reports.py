@@ -4,6 +4,8 @@ import re
 import struct
 import zlib
 import hashlib
+from pathlib import Path
+import tempfile
 import time
 from .protocol import ID
 from .transport import REPORTS
@@ -18,6 +20,17 @@ def artifact(run, name):
     if folder.resolve() != folder or file.resolve() != file:
         raise ValueError("Report links are not supported")
     return file
+
+
+def publish(path, data):
+    """Replace a complete file in one operation, including across client processes."""
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        temp = Path(tmp.name)
+    try:
+        temp.write_bytes(data)
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def report(run, tail_bytes=4096):
@@ -73,9 +86,7 @@ def save_frame(run, token, data, source):
             "snapshot": token, "received_at": time.time(), "source": source, "size": len(data),
             "sha256": hashlib.sha256(data).hexdigest()}).encode())):
         path = artifact(run, ("frame" if ext == ".json" else token) + ext)
-        tmp = artifact(run, path.name + f".{time.time_ns()}.tmp")
-        tmp.write_bytes(raw)
-        tmp.replace(path)
+        publish(path, raw)
     return target.with_suffix(".png")
 
 

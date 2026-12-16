@@ -4,11 +4,11 @@ from pathlib import Path
 import shutil
 import subprocess
 import time
-from . import VERSION, DEVICE_VERSION
+from . import VERSION, DEVICE_VERSION, transfers
 from .protocol import PROJECT, sha, validate_path
 from .power import guard_status, prevent_pc_sleep
 from .toolchain import BUILD, LOCAL, check_launcher, kit_path
-from .transport import KEY, REPORTS, collect, command, mtp, read_remote, run_test, state, lock
+from .transport import KEY, REPORTS, collect, command, mtp, run_test, state, lock
 
 
 def doctor():
@@ -101,13 +101,10 @@ def pull(project, remote):
     if not PROJECT.fullmatch(project):
         raise ValueError("Invalid project")
     validate_path(remote)
-    target = REPORTS / "downloads" / project / remote
-    if not target.resolve().is_relative_to((REPORTS / "downloads").resolve()):
+    target = (REPORTS / "downloads").resolve() / project / remote
+    if target.resolve() != target:
         raise ValueError("Invalid download path")
-    data = read_remote(project, remote)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(data)
-    return {"file": str(target), "size": len(data), "sha256": sha(target)}
+    return transfers.download(project, remote, target)
 
 
 def push(project, source, remote=None, verify=False):
@@ -115,7 +112,11 @@ def push(project, source, remote=None, verify=False):
     if source.is_relative_to(LOCAL.resolve()) or source.name.lower() in ("pair.bin", "prod.keys", "title.keys"):
         raise ValueError("Pairing and system files are not project assets")
     name = validate_path(remote or source.name)
+    if source.stat().st_size > transfers.MAX_FILE:
+        raise ValueError("Asset exceeds 4 GiB minus 1 byte. Split it into game-supported files.")
     digest = sha(source)
+    if source.stat().st_size > transfers.BLOCK_SIZE:
+        return transfers.upload(project, source, name, digest, verify)
     result = command("put", project, name, source)
     if verify:
         import hashlib
@@ -156,6 +157,8 @@ def sync_file(project, source, remote=None, verify=False):
     name = validate_path(remote or source.name)
     if source.is_relative_to(LOCAL.resolve()) or source.name.lower() in ("pair.bin", "prod.keys", "title.keys"):
         raise ValueError("Pairing and system files are not project assets")
+    if source.stat().st_size > transfers.MAX_FILE:
+        raise ValueError("Asset exceeds 4 GiB minus 1 byte. Split it into game-supported files.")
     digest = sha(source)
     try:
         info = command("hash", project, "data/" + name)
@@ -163,6 +166,8 @@ def sync_file(project, source, remote=None, verify=False):
         info = None
     if info and info["sha256"] == digest and info["size"] == source.stat().st_size:
         return {"project": project, "path": "data/" + name, "sha256": digest, "skipped": True}
+    if source.stat().st_size > transfers.BLOCK_SIZE:
+        return {**transfers.upload(project, source, name, digest, verify), "skipped": False}
     try:
         return {**push(project, source, name, verify), "skipped": False}
     except (RuntimeError, OSError, subprocess.TimeoutExpired):

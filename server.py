@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Literal
 from mcp.server.fastmcp import FastMCP, Image
 from portbridge import actions, clients, reports, workflow, power, interactive, session, transport
+from portbridge import diagnostics, test_saves
 from portbridge.protocol import inspect_nro
 from portbridge.transport import collect, command, run_test, state
 
@@ -65,10 +66,11 @@ def switch_inspect(nro: str) -> dict:
 
 @mcp.tool()
 def switch_run(project: str, nro: str, seconds: int = 0, events: list[list[int]] | None = None,
-               args: list[str] | None = None) -> dict:
+               args: list[str] | None = None, stall_seconds: int | None = None) -> dict:
     """Queue an authorized local test NRO. Returns its run ID. Use the PortBridge SDK for return, logs and input.
-    Events are [start_frame, end_exclusive, libnx_button_mask]. Zero seconds means no cooperative time limit."""
-    return run_test(project, Path(nro), seconds, events or [], args=args or [])
+    Events are [start_frame, end_exclusive, libnx_button_mask]. Zero seconds means no total time limit.
+    SDK 0.4 defaults to 120 seconds without progress. Set stall_seconds=0 to disable, or 5..86400."""
+    return run_test(project, Path(nro), seconds, events or [], args=args or [], stall_seconds=stall_seconds)
 
 
 @mcp.tool()
@@ -80,9 +82,39 @@ def switch_wait(project: str, run: str, timeout: int = 120) -> dict:
 
 @mcp.tool()
 def switch_restart(project: str, run: str, nro: str, seconds: int = 0,
-                   args: list[str] | None = None, wait: int = 30) -> dict:
+                   args: list[str] | None = None, wait: int = 30, stall_seconds: int | None = None) -> dict:
     """Cooperatively stop your matching test, collect it, then start a local SDK build once ready."""
-    return session.restart(project, run, nro, seconds, args or [], wait)
+    return session.restart(project, run, nro, seconds, args or [], wait, stall_seconds)
+
+
+@mcp.tool()
+def switch_bundle(run: str) -> dict:
+    """Create a local diagnostic report from cached files, last frame, stack and recent agent actions."""
+    return diagnostics.bundle(run)
+
+
+@mcp.tool()
+def switch_compare(before: str, after: str) -> dict:
+    """Compare metrics of two cached runs of one project. Use the same scene and test conditions."""
+    return diagnostics.compare(before, after)
+
+
+@mcp.tool()
+def switch_replay(project: str, run: str, source_run: str, count: int = 10) -> dict:
+    """Send up to 100 confirmed actions from a prior run to the active test. Starts at the first saved step."""
+    return interactive.replay(project, run, source_run, count)
+
+
+@mcp.tool()
+def switch_save_backup(project: str, profile: str) -> dict:
+    """Back up a dedicated test-saves profile with SD digest verification while the launcher is idle."""
+    return test_saves.backup(project, profile)
+
+
+@mcp.tool()
+def switch_save_restore(project: str, backup_id: str, profile: str) -> dict:
+    """Restore a verified backup into a NEW isolated test profile. Never overwrites an existing profile."""
+    return test_saves.restore(project, backup_id, profile)
 
 
 @mcp.tool()
@@ -181,7 +213,7 @@ def switch_download(project: str, remote: str) -> dict:
 @mcp.tool()
 def switch_cancel_test(run: str) -> dict:
     """Request a cooperative exit from this test only. The USB service continues."""
-    return command("cancel", path=run)
+    return session.cancel(run)
 
 
 @mcp.tool()

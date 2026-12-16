@@ -8,6 +8,8 @@
 #define OLD_SERVICE "59715fbf64a6f4b2111108d8cd4e5d66c1f42746c52e38f6afc9c3a073e1c297"
 #define RELEASE_021 "b496620a622d242736607f7269d46a599ec958cb66dc8927ab09d02fd10f35bf"
 #define SERVICE_021 "1132f8ce7784fe48cda2511c0b451900862cce301b0d37f61e2255d6e7e657ef"
+#define RELEASE_030 "092a9feb990c00b73123ef675a0b7d22c75a343d175bfc03688d0f479f6b0aa2"
+#define SERVICE_030 "70e3663c4f2da351f5d7c73a0047ada3fe4d01b4e921431ebb434828aa0db32b"
 #define SERVICE "sdmc:/atmosphere/contents/4200000050425247/exefs.nsp"
 
 static bool matches(const char *path, const char *expected) {
@@ -75,6 +77,14 @@ int main(int argc, char **argv) {
     if (matches(SERVICE, SERVICE_021)) {
         service.old_hash=SERVICE_021;
         service.backup=SERVICE ".0.2.1.bak";
+    }
+    if (matches(LOADER, RELEASE_030)) {
+        app.old_hash=RELEASE_030;
+        app.backup=ROOT "NX-PortBridge.0.3.0.bak";
+    }
+    if (matches(SERVICE, SERVICE_030)) {
+        service.old_hash=SERVICE_030;
+        service.backup=SERVICE ".0.3.0.bak";
     }
     if (!prepare(&app) || !prepare(&service) || pb_should_stop()) {
         fputs("Unknown build, occupied backup or staging error. No installed files changed.\n",stderr);

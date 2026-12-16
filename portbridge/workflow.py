@@ -24,7 +24,7 @@ def load_profile(filename):
     for step in spec.get("build", []):
         if not (isinstance(step, list) and step and all(isinstance(s, str) and s for s in step)):
             raise ValueError("Build steps must be nonempty argument arrays")
-    plan(spec.get("seconds", 0), spec.get("events", []), spec.get("args", []))
+    plan(spec.get("seconds", 0), spec.get("events", []), spec.get("args", []), spec.get("stall_seconds"))
     return spec, root, nro
 
 
@@ -57,7 +57,7 @@ def pipeline(filename, build_only=False):
             else:
                 actions.sync_file(project, source, entry.get("remote"), entry.get("verify", False))
         result = run_test(project, nro, spec.get("seconds", 0), spec.get("events", []), spec.get("wait", 120),
-                          spec.get("args", []))
+                          spec.get("args", []), spec.get("stall_seconds"))
     if "phase" in result and "directory" in result:
         folder = Path(result["directory"])
         log = folder / "stdout.log"

@@ -9,7 +9,7 @@ import struct
 
 HEADER = struct.Struct("<8s16s16sII32sIQ")
 OPS = {"run": 1, "put": 2, "get": 3, "list": 4, "cancel": 5, "screen": 6, "stop": 7, "ping": 8,
-       "hash": 9, "storage": 10}
+       "hash": 9, "storage": 10, "transfer": 11}
 CHUNK = 1 << 20
 MAX_JOB = 512 << 20
 ID = re.compile(r"[0-9a-f]{32}")
@@ -63,7 +63,7 @@ def validate_path(path):
     return path
 
 
-def plan(seconds=0, events=(), args=()):
+def plan(seconds=0, events=(), args=(), stall_seconds=None):
     if not 0 <= seconds <= 86400 or len(events) > 128:
         raise ValueError("Invalid test budget or event count")
     rows = [str(int(seconds * 1000))]
@@ -74,6 +74,10 @@ def plan(seconds=0, events=(), args=()):
     if not isinstance(args, (tuple, list)) or len(args) > 32 or any(
             not isinstance(a, str) or not a or re.search(r"[\n\r\x00]", a) for a in args):
         raise ValueError("Supply up to 32 non-empty, single-line arguments")
+    if stall_seconds is not None:
+        if type(stall_seconds) is not int or (stall_seconds != 0 and not 5 <= stall_seconds <= 86400):
+            raise ValueError("Stall timeout must be 0 (off) or 5..86400 seconds")
+        rows.append(f"--watchdog {stall_seconds * 1000}")
     if args:
         rows.extend(["--args", *args])
     text = "\n".join(rows) + "\n"
@@ -91,7 +95,7 @@ def make_job(folder, key, nonce, op, project="default", path="", source=None, ar
         raise ValueError("Expected a run id")
     if op == "run":
         inspect_nro(source)
-    if (op in ("run", "put")) != (source is not None):
+    if (op in ("run", "put") or (op == "transfer" and arg == 1)) != (source is not None):
         raise ValueError("Incorrect payload type")
     data = path.encode()
     size = Path(source).stat().st_size if source is not None else 0

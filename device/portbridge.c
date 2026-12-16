@@ -4,6 +4,8 @@
 #include <stdatomic.h>
 #include <sys/iosupport.h>
 #include <fcntl.h>
+#include <errno.h>
+#include "watchdog.h"
 
 static char run[160], data[128], stop_path[196];
 static unsigned long long started, budget;
@@ -20,6 +22,45 @@ static int end_x, end_y;
 static atomic_ullong last_tick, last_present, presents;
 static atomic_bool detached;
 static bool announced;
+static atomic_bool paused, focused, stalled, exception, finalized;
+static atomic_ullong last_progress;
+static atomic_int gpu_x100=ATOMIC_VAR_INIT(-1);
+typedef void (*StopCallback)(void);
+static _Atomic(StopCallback) wake_game;
+static u64 watchdog_ms=120000;
+static Handle game_thread;
+static bool previous_sleep;
+static Result sleep_result;
+static AppletHookCookie focus_hook;
+static Mutex metrics_lock;
+
+void pb_progress(void) { if (run[0]) atomic_store(&last_progress,stamp()); }
+void pb_pause_watchdog(bool pause) {
+    if (!run[0]) return;
+    if (!pause) pb_progress();
+    atomic_store(&paused,pause);
+}
+void pb_set_stop_callback(StopCallback callback) { atomic_store(&wake_game,callback); }
+void pb_mark_exception(void) { atomic_store(&exception,true); }
+static void focus_event(AppletHookType type, void *arg) {
+    if (type==AppletHookType_OnFocusState || type==AppletHookType_OnResume) {
+        if (atomic_load(&last_progress)) pb_progress();
+        atomic_store(&focused,appletGetFocusState()==AppletFocusState_InFocus);
+    }
+}
+void pb_gpu_time(uint64_t busy_ns,uint64_t interval_ns) {
+    if (run[0] && interval_ns && busy_ns<=interval_ns)
+        atomic_store(&gpu_x100,(int)(10000.0*busy_ns/interval_ns));
+}
+void pb_file_error(const char *relative_path,int error) {
+    int saved=errno;
+    if (run[0] && relative_path && *relative_path && !strpbrk(relative_path,"\r\n\t")) {
+        char text[400];
+        snprintf(text,sizeof text,"open failed: %.256s (errno=%d, %.80s)",relative_path,error,strerror(error));
+        pb_log(text);
+    }
+    errno=saved;
+}
 
 /* Horizon may deny a second open while a writer holds the file. Close after
  * each flushed line so the independent USB process can tail the log. */
@@ -81,6 +122,7 @@ static void check_input(bool extended) {
 static void sample(uint32_t frame,PbInput *state,bool extended) {
     if (!run[0] || !state) return;
     atomic_store(&last_tick,stamp());
+    pb_progress();
     if (extended && !announced) {
         char path[200];
         snprintf(path,sizeof path,"%ssdk.json",run);
@@ -125,11 +167,13 @@ void pb_presented(void) {
     if (!run[0]) return;
     atomic_fetch_add(&presents,1);
     atomic_store(&last_present,stamp());
+    pb_progress();
 }
 void pb_stage(const char *label) {
     if (!run[0] || !label || strlen(label)>128 || strpbrk(label,"\r\n")) return;
     char path[200];
     snprintf(path,sizeof path,"%sstage.txt",run);
+    if (atomic_load(&last_progress)) pb_progress();
     put_text(path,label);
     printf("[stage] %s\n",label);
 }
@@ -151,11 +195,13 @@ void pb_metric(const char *name, double value) {
     if (!run[0] || !name || strpbrk(name, "\t\r\n")) return;
     char path[200];
     snprintf(path,sizeof path,"%smetrics.tsv",run);
+    mutexLock(&metrics_lock);
     FILE *f=fopen(path,"ab");
     if (f) {
         fprintf(f,"%llu\t%s\t%.8g\n",(unsigned long long)(stamp()-started),name,value);
         fclose(f);
     }
+    mutexUnlock(&metrics_lock);
 }
 bool pb_capture_rgba(const void *rgba, unsigned w, unsigned h, unsigned pitch) {
     if (!run[0] || !rgba || !w || !h || w>1920 || h>1080 || pitch<w*4) return false;
@@ -183,36 +229,125 @@ bool pb_capture_rgba(const void *rgba, unsigned w, unsigned h, unsigned pitch) {
     return true;
 }
 static void watchdog(void *unused) {
-    char path[204], text[384];
+    char path[204], text[720];
     snprintf(path,sizeof path,"%shealth.json",run);
-    u64 last=0, prior=0, peak=0;
+    u64 last=0, prior=0, peak=0, last_ticks=0, last_cpu=0;
+    PbWatchdog timer={0};
+    int battery=-1, battery_mc=-1, soc_mc=-1;
+    bool psm=R_SUCCEEDED(psmInitialize());
+    bool ts=hosversionAtLeast(10,0,0) && R_SUCCEEDED(tsInitialize());
+    TsSession sensor={0};
+    bool soc=ts && R_SUCCEEDED(tsOpenSession(&sensor,TsDeviceCode_LocationExternal));
+    u64 next_sensor=0;
     while (!atomic_load(&finished)) {
         u64 now=stamp();
         atomic_store(&detached,!access(ROOT "detached",F_OK));
-        if (!last || now-last>=2000) {
+        bool active=atomic_load(&focused), hold=atomic_load(&paused);
+        u64 progress=atomic_load(&last_progress);
+        bool stop=(budget && now-started>=budget) || !access(stop_path,F_OK);
+        bool hung=!stop && pb_stalled(&timer,now,progress,watchdog_ms,active,hold);
+        if (hung) {
+            atomic_store(&stalled,true);
+            pb_failure("Watchdog: no game progress, cooperative exit requested","");
+            pb_metric("stalls",1);
+        }
+        if (!last || now-last>=2000 || hung) {
             u64 used=0,total=0;
             svcGetInfo(&used,InfoType_UsedMemorySize,CUR_PROCESS_HANDLE,0);
             svcGetInfo(&total,InfoType_TotalMemorySize,CUR_PROCESS_HANDLE,0);
             if (used>peak) peak=used;
             u64 count=atomic_load(&presents);
+            u64 fps=(last && now>last)?(count-prior)*100000/(now-last):0;
+            int cpu=-1, gpu=atomic_exchange(&gpu_x100,-1);
+            u64 ticks=armGetSystemTick(),cpu_ticks=0;
+            if (hosversionAtLeast(13,0,0) && R_SUCCEEDED(svcGetInfo(&cpu_ticks,InfoType_ThreadTickCount,
+                                                                    game_thread,TickCountInfo_Total))) {
+                if (last_ticks && ticks>last_ticks && cpu_ticks>=last_cpu) {
+                    cpu=(int)((cpu_ticks-last_cpu)*10000/(ticks-last_ticks));
+                    if (cpu>10000) cpu=10000;
+                }
+                last_ticks=ticks;
+                last_cpu=cpu_ticks;
+            }
+            if (now>=next_sensor) {
+                u32 pct=0;
+                battery=psm && R_SUCCEEDED(psmGetBatteryChargePercentage(&pct)) && pct<=100 ? (int)pct : -1;
+                PsmBatteryChargeInfoFields info={0};
+                battery_mc=psm && hosversionAtLeast(17,0,0) && R_SUCCEEDED(psmGetBatteryChargeInfoFields(&info))
+                    && info.temperature_celcius<=150000 ? (int)info.temperature_celcius : -1;
+                float temp=0;
+                soc_mc=soc && R_SUCCEEDED(tsSessionGetTemperature(&sensor,&temp)) &&
+                       temp>0 && temp<150 ? (int)(temp*1000.0f) : -1;
+                next_sensor=now+10000;
+            }
             snprintf(text,sizeof text,
                 "{\"sample_ms\":%llu,\"tick_ms\":%llu,\"present_ms\":%llu,\"frames\":%llu,"
-                "\"fps_x100\":%llu,\"used\":%llu,\"peak\":%llu,\"total\":%llu}",
+                "\"fps_x100\":%llu,\"used\":%llu,\"peak\":%llu,\"total\":%llu,"
+                "\"progress_ms\":%llu,\"focused\":%d,\"paused\":%d,\"watchdog_ms\":%llu,"
+                "\"stalls\":%d,\"battery_pct\":%d,\"battery_mc\":%d,\"soc_mc\":%d,"
+                "\"main_cpu_pct_x100\":%d,\"gpu_pct_x100\":%d}",
                 (unsigned long long)now,atomic_load(&last_tick),atomic_load(&last_present),
-                (unsigned long long)count,(unsigned long long)(last ? (count-prior)*100000/(now-last) : 0),
-                (unsigned long long)used,(unsigned long long)peak,(unsigned long long)total);
+                (unsigned long long)count,(unsigned long long)fps,
+                (unsigned long long)used,(unsigned long long)peak,(unsigned long long)total,
+                (unsigned long long)progress,active,hold,(unsigned long long)watchdog_ms,hung,
+                battery,battery_mc,soc_mc,cpu,gpu);
             put_text(path,text);
+            if (last && active && !hold && !hung) {
+                // One append per interval. No writes in the presentation hook.
+                char metric_path[204];
+                snprintf(metric_path,sizeof metric_path,"%smetrics.tsv",run);
+                mutexLock(&metrics_lock);
+                FILE *out=fopen(metric_path,"ab");
+                if (out) {
+                    unsigned long long ms=now-started;
+                    if (count>prior) fprintf(out,"%llu\tfps\t%.2f\n%llu\tframe_ms\t%.4f\n",
+                        ms,fps/100.0,ms,(double)(now-last)/(count-prior));
+                    fprintf(out,"%llu\tmemory_used\t%llu\n%llu\tmemory_peak\t%llu\n",
+                        ms,(unsigned long long)used,ms,(unsigned long long)peak);
+                    if (cpu>=0) fprintf(out,"%llu\tmain_cpu_pct\t%.2f\n",ms,cpu/100.0);
+                    if (gpu>=0) fprintf(out,"%llu\tgpu_pct\t%.2f\n",ms,gpu/100.0);
+                    if (soc_mc>=0) fprintf(out,"%llu\tsoc_mc\t%d\n",ms,soc_mc);
+                    if (battery>=0) fprintf(out,"%llu\tbattery_pct\t%d\n",ms,battery);
+                    if (battery_mc>=0) fprintf(out,"%llu\tbattery_mc\t%d\n",ms,battery_mc);
+                    fclose(out);
+                }
+                mutexUnlock(&metrics_lock);
+            }
             prior=count;
             last=now;
         }
-        if ((budget && stamp()-started>=budget) || !access(stop_path,F_OK)) {
+        if (stop || hung) {
             atomic_store(&stopping,true);
+            StopCallback cb=atomic_load(&wake_game);
+            if (cb && !atomic_load(&finished)) cb();
             break;
         }
         svcSleepThread(250000000LL);
     }
+    if (soc) tsSessionClose(&sensor);
+    if (ts) tsExit();
+    if (psm) psmExit();
 }
 
+static void finalize_run(int code,void *arg) {
+    if (atomic_exchange(&finalized,true)) return;
+    atomic_store(&finished,true);
+    if (watching) { threadWaitForExit(&monitor); threadClose(&monitor); }
+    appletUnhook(&focus_hook);
+    fflush(stdout);
+    fflush(stderr);
+    unlink(command_path);
+    pb_metric("elapsed_ms",stamp()-started);
+    char path[200], value[36];
+    snprintf(value,sizeof value,"%d",code);
+    snprintf(path,sizeof path,"%sexit.txt",run);
+    const char *phase=atomic_load(&exception) ? "exception" : atomic_load(&stalled) ? "stalled" :
+                      pb_should_stop() ? "stopped" : value;
+    put_text(path,phase);
+    if (R_SUCCEEDED(sleep_result)) appletSetAutoSleepDisabled(previous_sleep);
+}
+
+extern int pb_run_guarded(int,char**) __attribute__((weak));
 extern int __real_main(int, char**);
 int __wrap_main(int argc,char **argv) {
     if (argc!=4 || strcmp(argv[1],"--portbridge") || !project_ok(argv[2]) || !id_ok(argv[3]))
@@ -222,9 +357,11 @@ int __wrap_main(int argc,char **argv) {
     snprintf(data,sizeof data,WORK "%s/data/",argv[2]);
     snprintf(stop_path,sizeof stop_path,"%sstop",run);
     snprintf(command_path,sizeof command_path,"%spb-%s.cmd",data,argv[3]);
-    bool previous=false;
-    appletIsAutoSleepDisabled(&previous);
-    Result rc=appletSetAutoSleepDisabled(true);
+    appletIsAutoSleepDisabled(&previous_sleep);
+    sleep_result=appletSetAutoSleepDisabled(true);
+    game_thread=threadGetCurHandle();
+    atomic_store(&focused,appletGetFocusState()==AppletFocusState_InFocus);
+    appletHook(&focus_hook,focus_event,NULL);
     started=stamp();
     char path[200];
     snprintf(path,sizeof path,"%splan.txt",run);
@@ -233,6 +370,14 @@ int __wrap_main(int argc,char **argv) {
         if (fscanf(f,"%llu",&budget)!=1) budget=0;
         while (events<128 && fscanf(f,"%u %u %llx",&script[events].start,&script[events].end,
                                     &script[events].mask)==3) events++;
+        rewind(f);
+        char line[128];
+        while (fgets(line,sizeof line,f)) {
+            if (!strncmp(line,"--args",6)) break;
+            unsigned n;
+            if (sscanf(line,"--watchdog %u",&n)==1 && (!n || (n>=5000 && n<=86400000)))
+                watchdog_ms=n;
+        }
         fclose(f);
     }
     snprintf(path,sizeof path,"%sstdout.log",run);
@@ -243,15 +388,19 @@ int __wrap_main(int argc,char **argv) {
     put_text(path,"");
     devoptab_list[STD_ERR]=&pb_err;
     setvbuf(stderr,NULL,_IONBF,0);
-    pb_metric("sleep_result",rc);
+    pb_metric("sleep_result",sleep_result);
     pb_metric("input_events",events);
     u64 total=0,used=0;
     svcGetInfo(&total,InfoType_TotalMemorySize,CUR_PROCESS_HANDLE,0);
     svcGetInfo(&used,InfoType_UsedMemorySize,CUR_PROCESS_HANDLE,0);
     pb_metric("memory_total",total);
     pb_metric("memory_used",used);
-    if (R_SUCCEEDED(threadCreate(&monitor,watchdog,NULL,NULL,0x5000,0x30,-2)))
+    if (on_exit(finalize_run,NULL)) { finalize_run(101,NULL); return 101; }
+    if (R_SUCCEEDED(threadCreate(&monitor,watchdog,NULL,NULL,0x8000,0x30,-2))) {
         watching=R_SUCCEEDED(threadStart(&monitor));
+        if (!watching) threadClose(&monitor);
+    }
+    if (!watching) { pb_failure("SDK monitor unavailable",""); finalize_run(102,NULL); return 102; }
     pb_stage("loading");
     char *args[34]={argv[0]}, options[4097];
     int count=1;
@@ -261,17 +410,7 @@ int __wrap_main(int argc,char **argv) {
         for (char *arg=strtok_r(options,"\n",&save);arg && count<33;arg=strtok_r(NULL,"\n",&save))
             args[count++]=arg;
     }
-    int code=__real_main(count,args);
-    fflush(stdout);
-    fflush(stderr);
-    unlink(command_path);
-    atomic_store(&finished,true);
-    if (watching) { threadWaitForExit(&monitor); threadClose(&monitor); }
-    pb_metric("elapsed_ms",stamp()-started);
-    char value[36];
-    snprintf(value,sizeof value,"%d",code);
-    snprintf(path,sizeof path,"%sexit.txt",run);
-    put_text(path,pb_should_stop() ? "stopped" : value);
-    if (R_SUCCEEDED(rc)) appletSetAutoSleepDisabled(previous);
+    int code=pb_run_guarded ? pb_run_guarded(count,args) : __real_main(count,args);
+    finalize_run(code,NULL);
     return code;
 }

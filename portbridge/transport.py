@@ -141,6 +141,8 @@ def command(op, project="default", path="", source=None, arg=0, tx=None):
 def _command(op, project, path, source, arg, tx):
     with lock(), tempfile.TemporaryDirectory(prefix="pb-send-") as t:
         before = state()
+        if (op == "transfer" or (op == "put" and arg)) and before.get("asset_protocol") != 1:
+            raise RuntimeError("Update the paired device to 0.4.0 first.")
         if (op in ("hash", "storage") or (op == "run" and "\n--args\n" in path)) and "test_bytes" not in before:
             raise RuntimeError("Update the paired device to 0.3.0 first.")
         if op == "screen" and arg and before.get("version") == "0.1.0":
@@ -186,6 +188,13 @@ def read_remote(project, path, limit=32 << 20):
 def collect(project, run, live=False):
     if not ID.fullmatch(run):
         raise ValueError("Invalid run id")
+    # A CLI wait and the background observer can finish the same test together.
+    with lock(name=f"collect-{run}.lock"):
+        return _collect(project, run, live)
+
+
+def _collect(project, run, live):
+    from . import reports
     dest = REPORTS / run
     dest.mkdir(parents=True, exist_ok=True)
     stored = {}
@@ -210,37 +219,57 @@ def collect(project, run, live=False):
                 data = bytes(result)
         except FileNotFoundError:
             continue
-        (dest / name).write_bytes(data)
+        reports.publish(reports.artifact(run, name), data)
         stored[name] = len(data)
-    from . import reports
+    frame_error = None
     try:
-        token = read_remote(project, f"runs/{run}/latest.txt", limit=64).decode("ascii").strip()
-    except FileNotFoundError:
-        token = "frame"
-    if token == "frame" or ID.fullmatch(token):
         try:
-            data = read_remote(project, f"runs/{run}/{token}.ppm", limit=1920*1080*3+128)
+            token = read_remote(project, f"runs/{run}/latest.txt", limit=64).decode("ascii").strip()
         except FileNotFoundError:
-            pass
-        else:
-            reports.save_frame(run, token, data, "collect")
-            stored[token + ".ppm"] = len(data)
+            token = "frame"
+        if token != "frame" and not ID.fullmatch(token):
+            raise ValueError("Invalid frame ID")
+        data = read_remote(project, f"runs/{run}/{token}.ppm", limit=1920*1080*3+128)
+        reports.save_frame(run, token, data, "collect")
+        stored[token + ".ppm"] = len(data)
+    except FileNotFoundError:
+        pass
+    except ValueError as exc:
+        # A torn last frame must not discard the logs or exception.
+        frame_error = str(exc)
     if not stored and not live:
         raise RuntimeError(f"No report for {run}. Check the launcher and the linked test library.")
-    (dest / "partial.json").write_text(json.dumps(partial), encoding="utf-8")
-    return {"run": run, "files": stored, "tails_only": partial, "directory": str(dest)}
+    reports.publish(reports.artifact(run, "partial.json"), json.dumps(partial).encode())
+    result = {"run": run, "files": stored, "tails_only": partial, "directory": str(dest)}
+    if frame_error:
+        result["frame_error"] = frame_error
+    return result
 
 
-def run_test(project, source, seconds=0, events=(), wait=0, args=()):
+def save_result(run, result, *, background=False):
+    from . import reports
+    path = reports.artifact(run, "result.json")
+    with lock(name=f"collect-{run}.lock"):
+        if not background or not path.exists():
+            reports.publish(path, json.dumps(result, indent=2).encode())
+
+
+def run_test(project, source, seconds=0, events=(), wait=0, args=(), stall_seconds=None):
     if not 0 <= wait <= 86400:
         raise ValueError("Invalid host wait")
     tx = secrets.token_hex(16)
     dest = REPORTS / tx
     dest.mkdir(parents=True)
-    spec = {"project": project, "run": tx, "nro": inspect_nro(source), "plan": plan(seconds, events, args),
+    spec = {"project": project, "run": tx, "nro": inspect_nro(source), "plan": plan(seconds, events, args, stall_seconds),
             "created": time.time()}
     (dest / "request.json").write_text(json.dumps(spec, indent=2), encoding="utf-8")
+    from . import diagnostics as diag
+    diag.record(tx, "run", project=project, seconds=seconds)
     info = command("run", project, spec["plan"], source, tx=tx)
+    # Keep observing even if the foreground client times out or is closed.
+    if info.get("asset_protocol") == 1 and project != "launcher_update" and os.name == "nt":
+        from .observer import launch
+        info["observer"] = launch(project, tx)
     if not wait:
         # A chainload can briefly report no foreground process. Keep the signed
         # command acknowledgement, but sample the same run again before returning.
@@ -270,6 +299,12 @@ def wait_run(project, tx, wait=120, info=None):
     deadline = time.monotonic() + wait
     interrupted_since = None
     while time.monotonic() < deadline:
+        if info is None:
+            time.sleep(1)
+            try:
+                info = state()
+            except (RuntimeError, OSError, subprocess.TimeoutExpired):
+                continue
         if info["run"] != tx or info.get("project", project) != project:
             raise RuntimeError(f"Run changed. Recover {tx} with collect.")
         # A fast WPD read can land between the launcher's queue rename and
@@ -291,11 +326,10 @@ def wait_run(project, tx, wait=120, info=None):
                         raise RuntimeError(f"Run changed. Recover {tx} with collect.")
             result = collect(project, tx, live=True)
             result.update(phase=info["phase"], launcher=info["launcher"], sleep_rc=info["sleep_rc"])
-            (dest / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+            save_result(tx, result)
+            from . import diagnostics as diag
+            diag.record(tx, "exit", project=project, phase=info["phase"], launcher=info["launcher"])
+            result["diagnostics"] = str(dest / diag.bundle(tx)["file"])
             return result
-        time.sleep(1)
-        try:
-            info = state()
-        except (RuntimeError, OSError, subprocess.TimeoutExpired):
-            continue
+        info = None
     raise TimeoutError(f"Wait expired for {tx}. USB service and test were not stopped.")

@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from portbridge import protocol as p
 from portbridge import transport as usb
-from portbridge import workflow
+from portbridge import reports, workflow
 
 
 def nro():
@@ -88,6 +88,7 @@ class TestPortBridge(unittest.TestCase):
         key_path.write_bytes(self.key)
         self.program = self.root / "test.nro"
         self.program.write_bytes(nro())
+        self.enterContext(patch.object(reports, "REPORTS", self.root / "reports"))
         for var, value in (("KEY",key_path), ("LOCAL",self.root), ("mtp",self.model), ("REPORTS",self.root/"reports")):
             ctx = patch.object(usb, var, value)
             ctx.start()

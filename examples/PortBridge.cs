@@ -19,6 +19,14 @@ public static class PortBridge
     [DllImport(Native, CallingConvention = CallingConvention.Cdecl)]
     public static extern void pb_presented();
     [DllImport(Native, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void pb_progress();
+    [DllImport(Native, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void pb_pause_watchdog([MarshalAs(UnmanagedType.I1)] bool paused);
+    [DllImport(Native, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void pb_gpu_time(ulong busyNs, ulong intervalNs);
+    [DllImport(Native, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void pb_file_error([MarshalAs(UnmanagedType.LPUTF8Str)] string relativePath, int error);
+    [DllImport(Native, CallingConvention = CallingConvention.Cdecl)]
     [return: MarshalAs(UnmanagedType.I1)]
     public static extern bool pb_should_stop();
     [DllImport(Native, CallingConvention = CallingConvention.Cdecl)]

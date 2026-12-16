@@ -255,6 +255,8 @@ static bool authenticate(FILE *f, Header &h) {
     for (int i=0;i<32;++i) diff|=expected[i]^got[i];
     return !diff && !fseek(f,sizeof h,SEEK_SET);
 }
+#include "transfers.h"
+
 static const char *dispatch(FILE *f, const Header &h, const char *path) {
     char dst[480], alt[512];
     switch (h.op) {
@@ -290,6 +292,27 @@ static const char *dispatch(FILE *f, const Header &h, const char *path) {
     case 2: // Project asset
         if (!safe_path(path)) return "invalid_path";
         snprintf(dst,sizeof dst,WORK "%s/data/%s",h.name,path);
+        if (h.arg) {
+            if (h.arg>2 || strncmp(path,"test-saves/",11)) return "invalid_path";
+            if (!launcher_ready()) return "busy";
+            const char *profile=path+11;
+            const char *slash=strchr(profile,'/');
+            if (!slash || slash==profile || slash-profile>=32) return "invalid_path";
+            char name[32]={};
+            memcpy(name,profile,(size_t)(slash-profile));
+            if (!project_ok(name)) return "invalid_path";
+            snprintf(alt,sizeof alt,WORK "%s/data/test-saves/%s",h.name,name);
+            if (h.arg==2) {
+                if (!mkdirs(alt) || mkdir(alt,0777)) return "profile_exists";
+            } else if (access(alt,F_OK)) return "profile_missing";
+            if (!mkdirs(dst) || !access(dst,F_OK) || errno!=ENOENT) return "already_exists";
+            if (!copy_to(f,ROOT "stage",h.size)) return "write_failed";
+            if (!launcher_ready() || !access(dst,F_OK) || errno!=ENOENT || rename(ROOT "stage",dst)) {
+                unlink(ROOT "stage");
+                return "publish_failed";
+            }
+            return "ok";
+        }
         if (!mkdirs(dst) || !copy_to(f,ROOT "stage",h.size)) return "write_failed";
         snprintf(alt,sizeof alt,WORK "%s/backup/%s/%s",h.name,ack,path);
         if (!mkdirs(alt)) return "mkdir_failed";
@@ -324,6 +347,8 @@ static const char *dispatch(FILE *f, const Header &h, const char *path) {
         return hash_file(dst)?"ok":"not_found";
     case 10:
         return retention::manage(h.name,path,h.arg);
+    case 11:
+        return transfers::handle(f,h,path);
     default: return "unsupported";
     }
 }
@@ -348,6 +373,9 @@ void bridge_refresh(const char *path) {
     if (!strstr(path,"state.bin")) return;
     char buf[1024]={}, token[33], state[36];
     phase(state,sizeof state);
+    char failure[224];
+    run_path(failure,sizeof failure,"failure.txt");
+    bool saved=id_ok(run_id) && !access(failure,F_OK);
     hex(token,nonce,16);
     struct statvfs space={};
     statvfs(ROOT,&space);
@@ -357,14 +385,14 @@ void bridge_refresh(const char *path) {
         "\"panel\":\"%s\",\"panel_rc\":%u,\"panel_driver\":\"lbl\",\"uptime_ms\":%llu,\"size\":%llu,\"chunk\":%u,\"sha256\":\"%s\","
         "\"free\":%llu,\"hos\":\"%u.%u.%u\",\"build_id\":\"%s\","
         "\"test_bytes\":%llu,\"reclaimable\":%llu,\"auto_clean\":%s,\"storage_warning\":%s,"
-        "\"storage_limit\":%llu,\"scan_incomplete\":%s}",
+        "\"storage_limit\":%llu,\"scan_incomplete\":%s,\"failure_saved\":%s,\"asset_protocol\":1}",
         token,ack,outcome,launcher_ready()?"true":"false",run_id,project,state,idle_result,
         panel_rc?"unknown":(screen_off?"off":"on"),panel_rc,(unsigned long long)stamp(),(unsigned long long)file_len,chunk_len,digest,
         (unsigned long long)space.f_bavail*space.f_bsize,HOSVER_MAJOR(hosversionGet()),
         HOSVER_MINOR(hosversionGet()),HOSVER_MICRO(hosversionGet()),build_id,
         retention::usage.total,retention::usage.reclaim,retention::enabled?"true":"false",
         retention::usage.total>=retention::warning?"true":"false",retention::limit,
-        retention::usage.incomplete?"true":"false");
+        retention::usage.incomplete?"true":"false",saved?"true":"false");
     hmacSha256CalculateMac(buf+992,key,32,buf,992);
     FILE *f=fopen(BOX "state.bin","wb");
     if (f) { fwrite(buf,1,sizeof buf,f); fclose(f); }

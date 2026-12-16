@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import re
 
-from . import reports, transport as usb
+from . import reports, transport as usb, diagnostics
 from .protocol import ID, PROJECT, inspect_nro, plan
 
 LOGS = ("stdout.log", "stderr.log", "metrics.tsv", "game.log", "failure.txt")
@@ -82,18 +82,33 @@ def verify(project, run, nro=None):
 def health_state(phase, now, sample):
     if phase != "running":
         return {"queued": "queued", "interrupted": "interrupted", "stopped": "stopped",
-                "0": "exited"}.get(phase, "error")
+                "0": "exited", "exception": "exception", "stalled": "stalled"}.get(phase, "error")
     if not sample:
         return "running_uninstrumented"
+    if sample.get("stalls"):
+        return "watchdog_stop_requested"
+    if sample.get("paused") or not sample.get("focused", 1):
+        return "paused_or_background"
     if now - sample["sample_ms"] > 10000:
         return "heartbeat_stale"
-    if not sample["tick_ms"] and not sample["present_ms"]:
+    if not sample["tick_ms"] and not sample["present_ms"] and not sample.get("progress_ms"):
         return "loading_or_no_frame_hooks"
-    if now - max(sample["tick_ms"], sample["present_ms"]) > 10000:
+    if now - max(sample["tick_ms"], sample["present_ms"], sample.get("progress_ms", 0)) > 10000:
         return "loop_stalled_or_paused"
     if sample["present_ms"] and now - sample["present_ms"] > 10000:
         return "render_stalled_or_paused"
     return "running"
+
+
+def decode_health(raw):
+    obj = json.loads(raw)
+    sample = {k: int(obj[k]) for k in ("sample_ms", "tick_ms", "present_ms", "frames",
+                                      "fps_x100", "used", "peak", "total")}
+    for k in ("progress_ms", "focused", "paused", "watchdog_ms", "stalls", "soc_mc",
+              "battery_pct", "battery_mc", "main_cpu_pct_x100", "gpu_pct_x100"):
+        if type(obj.get(k)) is int and obj[k] >= 0:
+            sample[k] = obj[k]
+    return sample
 
 
 def health(project, run):
@@ -102,16 +117,15 @@ def health(project, run):
     sample = {}
     try:
         raw = usb.read_remote(project, f"runs/{run}/health.json", limit=1024)
-        obj = json.loads(raw)
-        sample = {k: int(obj[k]) for k in ("sample_ms", "tick_ms", "present_ms", "frames",
-                                          "fps_x100", "used", "peak", "total")}
+        sample = decode_health(raw)
     except (FileNotFoundError, json.JSONDecodeError, KeyError, TypeError):
         pass
     status = usb.state()
     if (status["project"], status["run"]) != (project, run):
         raise RuntimeError("Run changed. Use resume for an earlier test.")
-    return dict(project=project, run=run, phase=status["phase"], health=sample,
-                state=health_state(status["phase"], status["uptime_ms"], sample),
+    current = health_state(status["phase"], status["uptime_ms"], sample)
+    diagnostics.record(run, "health", project=project, phase=status["phase"], state=current, health=sample)
+    return dict(project=project, run=run, phase=status["phase"], health=sample, state=current,
                 free_sd=status["free"], warning=status.get("warning"))
 
 
@@ -130,21 +144,28 @@ def resume(project, run):
     sample = {}
     if "health.json" in collected["files"]:
         try:
-            health = json.loads(report["files"]["health.json"]["tail"])
-            sample = {k: int(health[k]) for k in ("sample_ms", "tick_ms", "present_ms", "frames",
-                                                  "fps_x100", "used", "peak", "total")}
+            sample = decode_health(report["files"]["health.json"]["tail"])
         except (ValueError, KeyError, TypeError):
             pass
+    diagnostics.record(run, "recovery", project=project, phase=phase, launcher=info["launcher"], health=sample)
+    if phase not in ("running", "queued", "unknown", "idle"):
+        diagnostics.bundle(run)
     return dict(current=current, phase=phase, launcher=info["launcher"], health=sample,
                 state=health_state(phase, info["uptime_ms"], sample), report=report,
                 refreshed=list(collected["files"]), warning=info.get("warning"))
 
 
-def restart(project, run, nro, seconds=0, args=(), wait=30):
+def cancel(run):
+    response = usb.command("cancel", path=run)
+    diagnostics.record(run, "cancel", project=response.get("project"), phase=response.get("phase"))
+    return response
+
+
+def restart(project, run, nro, seconds=0, args=(), wait=30, stall_seconds=None):
     check(project, run)
     if not 1 <= wait <= 600:
         raise ValueError("Invalid exit timeout")
-    plan(seconds, args=args)
+    plan(seconds, args=args, stall_seconds=stall_seconds)
     if not inspect_nro(nro)["portbridge_markers"]:
         raise ValueError("Use an SDK build for an autonomous restart")
     with usb.lock(wait=False, name="restart.lock"):
@@ -152,7 +173,7 @@ def restart(project, run, nro, seconds=0, args=(), wait=30):
         if (info["project"], info["run"]) != (project, run):
             raise RuntimeError("Run changed. Refusing to restart.")
         if info["phase"] == "running":
-            usb.command("cancel", path=run)
+            cancel(run)
         elif info["phase"] == "queued":
             raise RuntimeError("Wait until the queued run has started")
         previous = usb.wait_run(project, run, wait)
@@ -160,7 +181,9 @@ def restart(project, run, nro, seconds=0, args=(), wait=30):
         if (not previous["launcher"] or not current["launcher"] or
                 (current["project"], current["run"]) != (project, run)):
             raise RuntimeError("Old run collected, launcher not ready or run changed. No new build sent.")
-        return {"previous": previous, "next": usb.run_test(project, Path(nro), seconds, args=args)}
+        diagnostics.record(run, "restart", project=project)
+        return {"previous": previous, "next": usb.run_test(project, Path(nro), seconds, args=args,
+                                                             stall_seconds=stall_seconds)}
 
 
 def history(project, limit=20):

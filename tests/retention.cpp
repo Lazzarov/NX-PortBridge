@@ -51,6 +51,23 @@ static void keep_awake() {}
 static u64 stamp() { static u64 t; return t+=60001; }
 static bool export_chunk(const char*,u32) { return true; }
 #include "../device/retention.h"
+#include "../device/watchdog.h"
+static void check_watchdog() {
+    PbWatchdog timer{};
+    for (unsigned now=100;now<20000;now+=250)
+        assert(!pb_stalled(&timer,now,0,5000,true,false)); // no hooks yet
+    for (unsigned now=20000;now<30000;now+=250)
+        assert(!pb_stalled(&timer,now,20000,5000,true,true));
+    for (unsigned now=30000;now<40000;now+=250)
+        assert(!pb_stalled(&timer,now,20000,5000,false,false));
+    for (unsigned now=40000;now<45000;now+=250)
+        assert(!pb_stalled(&timer,now,20000,5000,true,false));
+    assert(pb_stalled(&timer,45000,20000,5000,true,false));
+    assert(!pb_stalled(&timer,45250,45250,5000,true,false));
+    assert(!pb_stalled(&timer,100000,45250,5000,true,false)); // resume after sleep
+    for (unsigned now=100250;now<110000;now+=250)
+        assert(!pb_stalled(&timer,now,45250,0,true,false));
+}
 static string create(string p,char id,const char *exit,size_t bytes) {
     string dir=WORK+p+"/runs/"+string(32,id);
     filesystem::create_directories(dir);
@@ -60,6 +77,7 @@ static string create(string p,char id,const char *exit,size_t bytes) {
     return dir;
 }
 int main() {
+    check_watchdog();
     assert(!filesystem::exists(ROOT));
     auto old=create("demo",'1',"0",200);
     auto last=create("demo",'2',"0",500);

@@ -8,6 +8,15 @@ extern "C" {
 const char *pb_run_dir(void);
 const char *pb_data_dir(void);
 bool pb_should_stop(void);
+/* Mark progress during long loads and explicitly suspend monitoring for pause screens. */
+void pb_progress(void);
+void pb_pause_watchdog(bool paused);
+/* Optional nonblocking notification from the SDK thread. Only signal the game loop here. */
+void pb_set_stop_callback(void (*callback)(void));
+/* Log an open failure from a port's asset layer, preserving errno. */
+void pb_file_error(const char *relative_path, int error);
+/* Use measured busy time from your renderer. No system-wide GPU estimate is inferred. */
+void pb_gpu_time(uint64_t busy_ns, uint64_t interval_ns);
 /* Call once per frame with fresh physical state. Sticks +/-32767, Y up.
  * Single contact at x=0..1279, y=0..719, origin top left. */
 typedef struct {

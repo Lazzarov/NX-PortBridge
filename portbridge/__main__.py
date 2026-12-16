@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 from . import VERSION, actions, clients, power, reports, workflow, session
+from . import diagnostics as diag, interactive, test_saves
 from .protocol import inspect_nro
 from .transport import (BUILD, ROOT, collect, command, diagnostics, install, run_test, stage, state)
 from .toolchain import build
@@ -28,6 +29,21 @@ def main():
         sub.add_parser(name)
     sub.add_parser("screen").add_argument("mode", choices=["on", "off"])
     sub.add_parser("cancel").add_argument("run")
+    sub.add_parser("bundle", help="build an offline diagnostic report").add_argument("run")
+    p = sub.add_parser("compare", help="compare two cached tests of the same project")
+    p.add_argument("before")
+    p.add_argument("after")
+    for action in ("save-backup", "save-restore"):
+        p = sub.add_parser(action, help="copy an isolated test profile")
+        p.add_argument("project")
+        if action == "save-restore":
+            p.add_argument("backup_id")
+        p.add_argument("profile")
+    p = sub.add_parser("replay", help="replay confirmed steps from an earlier run of the same project")
+    p.add_argument("project")
+    p.add_argument("run")
+    p.add_argument("source_run")
+    p.add_argument("--count", type=int, default=10)
     sub.add_parser("inspect").add_argument("nro", type=Path)
     sub.add_parser("probe").add_argument("--wait", type=int, default=60)
     p = sub.add_parser("step", help="send an optional button chord and fetch the resulting SDK frame")
@@ -64,11 +80,13 @@ def main():
             p.add_argument("--seconds", type=int, default=0)
             p.add_argument("--arg", action="append", default=[])
             p.add_argument("--wait", type=int, default=30)
+            p.add_argument("--stall-seconds", type=int, help="SDK 0.4 detects loss of progress, 0 to disable")
     p = sub.add_parser("run")
     p.add_argument("project")
     p.add_argument("nro", type=Path)
     p.add_argument("--wait", type=int, default=0, help="host wait in seconds, 0 returns after acknowledgement")
     p.add_argument("--seconds", type=int, default=0, help="optional cooperative test budget, 0 = unlimited")
+    p.add_argument("--stall-seconds", type=int, help="0 disables the SDK monitor timeout, 5..86400 overrides 120")
     p.add_argument("--events", type=Path, help="JSON array of [first frame, end frame, libnx button mask]")
     p.add_argument("--arg", action="append", default=[], help="one game argument, repeat as needed")
     p = sub.add_parser("collect")
@@ -111,7 +129,13 @@ def main():
     if c == "health": return session.health(args.project, args.run)
     if c == "tail": return session.tail(args.project, args.run, args.name, args.offset, args.limit)
     if c == "verify": return session.verify(args.project, args.run, args.nro)
-    if c == "restart": return session.restart(args.project, args.run, args.nro, args.seconds, args.arg, args.wait)
+    if c == "restart":
+        return session.restart(args.project, args.run, args.nro, args.seconds, args.arg, args.wait, args.stall_seconds)
+    if c == "bundle": return diag.bundle(args.run)
+    if c == "compare": return diag.compare(args.before, args.after)
+    if c == "replay": return interactive.replay(args.project, args.run, args.source_run, args.count)
+    if c == "save-backup": return test_saves.backup(args.project, args.profile)
+    if c == "save-restore": return test_saves.restore(args.project, args.backup_id, args.profile)
     if c == "pipeline": return workflow.pipeline(args.profile, args.build_only)
     if c == "symbolize": return workflow.symbolize(args.elf, args.offsets)
     if c == "doctor": return actions.doctor()
@@ -131,15 +155,14 @@ def main():
             result["pc_guard"] = power.guard("stop")
         return result
     if c == "screen": return command("screen", arg=int(args.mode == "off"))
-    if c == "cancel": return command("cancel", path=args.run)
+    if c == "cancel": return session.cancel(args.run)
     if c == "probe": return actions.probe(args.wait)
     if c == "step":
-        from .interactive import step
-        return step(args.project, args.run, args.buttons, args.frames,
+        return interactive.step(args.project, args.run, args.buttons, args.frames,
                     left=args.left, right=args.right, touch=args.touch, to=args.to)
     if c == "run":
         events = json.loads(args.events.read_text(encoding="utf-8-sig")) if args.events else []
-        return run_test(args.project, args.nro, args.seconds, events, args.wait, args.arg)
+        return run_test(args.project, args.nro, args.seconds, events, args.wait, args.arg, args.stall_seconds)
     if c == "collect": return collect(args.project, args.run)
     if c == "list": return actions.files(args.project, args.remote)
     if c == "get": return actions.pull(args.project, args.remote)

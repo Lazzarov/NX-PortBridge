@@ -116,6 +116,8 @@ def build():
             options = ["-std=gnu++17", "-fno-rtti"] if cpp else ["-std=gnu17"]
             if src == "launcher.c":
                 options.extend([f'-DPB_LAUNCHER_VERSION="{VERSION}"', f'-DPB_AUTHOR="{AUTHOR}"'])
+            if src in ("guard.cpp", "recovery.cpp"):
+                options.extend(["-g", "-fexceptions", "-funwind-tables"])
             if not src.startswith("source/"):
                 options.extend(["-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
                                 "-Wno-sign-compare", "-Wno-unused-variable", "-Wno-missing-field-initializers"])
@@ -124,8 +126,9 @@ def build():
         units = sorted(s.relative_to(stage).as_posix() for s in (stage / "source").glob("*.cpp")
                        if s.stem not in ("main", "nxlink", "USBSerialInterface")) + ["source/usb.c"]
         with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-            list(pool.map(compile_one, [*units, "bridge.cpp", "launcher.c", "probe.c", "controls.c", "portbridge.c"]))
-        run(str(prefix) + "ar", "rcsD", "libportbridge.a", "portbridge.o")
+            list(pool.map(compile_one, [*units, "bridge.cpp", "launcher.c", "probe.c", "controls.c",
+                                        "portbridge.c", "guard.cpp", "recovery.cpp", "filetrace.c"]))
+        run(str(prefix) + "ar", "rcsD", "libportbridge.a", "portbridge.o", "guard.o", "filetrace.o")
         (stage / "exefs").mkdir()
         run(str(prefix) + "g++", *flags, "-specs=" + (sdk / "libnx/switch.specs").as_posix(),
             "bridge.o", *(Path(s).stem + ".o" for s in units), "-L" + str(sdk / "libnx/lib"),
@@ -139,6 +142,8 @@ def build():
             ("NX-PortBridge", "NX-PortBridge", ["launcher.o"]),
             ("probe", "PortBridge USB Test", ["probe.o", "-Wl,--wrap=main", "libportbridge.a"]),
             ("controls", "PortBridge Input Test", ["controls.o", "-Wl,--wrap=main", "libportbridge.a"]),
+            ("recovery", "PortBridge Recovery Test", ["recovery.o", "-Wl,--wrap=main,--wrap=__cxa_throw",
+               "-Wl,-u,pb_run_guarded,--wrap=fopen", "libportbridge.a"]),
             ("update-device", "PortBridge Device Update", ["update.o", "-Wl,--wrap=main", "libportbridge.a"])
         ]:
             if name == "update-device":
@@ -160,9 +165,10 @@ def build():
                 "--icon=icon.jpg")
             inspect_nro(stage / (name + ".nro"))
         for f in ["NX-PortBridge.nro", "probe.nro", "controls.nro", "update-device.nro", "NX-PortBridge.elf", "probe.elf",
-                  "libportbridge.a", "portbridge.h", "exefs.nsp", "service.elf"]:
+                  "libportbridge.a", "portbridge.h", "exefs.nsp", "service.elf", "recovery.nro", "recovery.elf"]:
             shutil.copyfile(stage / f, BUILD / f)
-    result = {n: inspect_nro(BUILD / n) for n in ("NX-PortBridge.nro", "probe.nro", "controls.nro", "update-device.nro")}
+    result = {n: inspect_nro(BUILD / n) for n in ("NX-PortBridge.nro", "probe.nro", "controls.nro",
+                                                 "recovery.nro", "update-device.nro")}
     result["NX-PortBridge.nro"].update(check_launcher(BUILD / "NX-PortBridge.nro"))
     result["exefs.nsp"] = check_sysmodule(BUILD / "exefs.nsp")
     (BUILD / "identity.json").write_text(json.dumps(result, indent=2), encoding="utf-8")

@@ -45,6 +45,14 @@ static void draw_header(Result service_rc, Result sleep_rc, bool can_launch) {
     printf("   B  Close launcher, keep USB      A  Turn display on\n");
     printf("\n   USB remains available while a test runs. Keep power connected.\n");
     if (R_FAILED(service_rc)) printf("\n   Check Atmosphere contents and the module status.\n");
+    char last[96], p[32], id[33], path[220], result[36];
+    if (read_text(ROOT "last",last,sizeof last) && sscanf(last,"%31s %32s",p,id)==2 &&
+        project_ok(p) && id_ok(id)) {
+        snprintf(path,sizeof path,WORK "%s/runs/%s/exit.txt",p,id);
+        if (read_text(path,result,sizeof result) &&
+            strspn(result,"abcdefghijklmnopqrstuvwxyz0123456789_-")==strlen(result))
+            printf("\x1b[17;4HLast test   %s   %s",p,result);
+    }
 }
 
 static void finish_upgrade(void) {
