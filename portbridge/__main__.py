@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-from . import actions, workflow
+from . import VERSION, actions, clients, power, reports, workflow
 from .protocol import inspect_nro
 from .transport import (BUILD, ROOT, collect, command, diagnostics, install, run_test, stage, state)
 from .toolchain import build
@@ -11,7 +11,18 @@ from .toolchain import build
 
 def main():
     parser = argparse.ArgumentParser(prog="portbridge", description="USB development for Nintendo Switch homebrew")
+    parser.add_argument("--version", action="version", version=VERSION)
     sub = parser.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("guard", help="control the independent Windows power request")
+    p.add_argument("action", choices=("status", "auto", "start", "stop"), default="status", nargs="?")
+    sub.add_parser("guide", help="print the bundled agent guide without connecting to USB")
+    p = sub.add_parser("config", help="generate local MCP stdio settings")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--format", choices=clients.FORMATS, default="mcp")
+    mode.add_argument("--export", action="store_true", help="save all formats under .local/clients/")
+    p = sub.add_parser("report", help="read a cached run even when USB is offline")
+    p.add_argument("run")
+    p.add_argument("--tail-bytes", type=int, default=4096)
     for name in ("doctor", "status", "ping", "build", "install", "stage", "diagnostics", "watch", "watch-stop", "stop"):
         sub.add_parser(name)
     sub.add_parser("screen").add_argument("mode", choices=["on", "off"])
@@ -42,6 +53,12 @@ def main():
     p.add_argument("offsets", nargs="+")
     args = parser.parse_args()
     c = args.cmd
+    if c == "guard": return power.guard(args.action)
+    if c == "guide":
+        print(clients.guide(), end="")
+        return
+    if c == "config": return clients.export_configs() if args.export else clients.config(args.format)
+    if c == "report": return reports.report(args.run, args.tail_bytes)
     if c == "pipeline": return workflow.pipeline(args.profile, args.build_only)
     if c == "symbolize": return workflow.symbolize(args.elf, args.offsets)
     if c == "doctor": return actions.doctor()
@@ -55,7 +72,9 @@ def main():
     if c == "inspect": return inspect_nro(args.nro)
     if c in ("ping", "stop"):
         result = command(c)
-        if c == "stop": actions.stop_watch()
+        if c == "stop":
+            actions.stop_watch()
+            result["pc_guard"] = power.guard("stop")
         return result
     if c == "screen": return command("screen", arg=int(args.mode == "off"))
     if c == "cancel": return command("cancel", path=args.run)
@@ -70,7 +89,7 @@ def main():
     if c == "sync": return actions.batch(args.project, args.source, args.remote, args.verify)
 
 
-if __name__ == "__main__":
+def entrypoint():
     for stream in (sys.stdout, sys.stderr):
         if stream is not None and not stream.isatty():
             stream.reconfigure(encoding="utf-8")
@@ -85,3 +104,7 @@ if __name__ == "__main__":
     except (ValueError, KeyError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         sys.exit(1)
+
+
+if __name__ == "__main__":
+    entrypoint()

@@ -1,17 +1,19 @@
-"""High-level development commands usable from either the CLI or Codex."""
+"""Development commands shared by the CLI and local MCP clients."""
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import time
+from . import VERSION, DEVICE_VERSION
 from .protocol import PROJECT, sha, validate_path
-from .power import prevent_pc_sleep
+from .power import guard_status, prevent_pc_sleep
 from .toolchain import BUILD, LOCAL, kit_path
 from .transport import KEY, REPORTS, command, mtp, read_remote, run_test, state, lock
 
 
 def doctor():
-    result = {"connection": mtp("detect") if os.name == "nt" else "Windows MTP required",
+    result = {"pc_guard": guard_status(), "host_version": VERSION, "device_build_version": DEVICE_VERSION,
+              "connection": mtp("detect") if os.name == "nt" else "Windows MTP required",
               "paired_locally": KEY.is_file(), "build": {}, "powershell": shutil.which("pwsh") or shutil.which("powershell")}
     try:
         sdk = kit_path()
@@ -25,7 +27,8 @@ def doctor():
         if path.exists():
             result["build"][name] = sha(path)
     if result["connection"] == "bridge":
-        result["switch"] = state()
+        with lock():
+            result["switch"] = state()
     return result
 
 

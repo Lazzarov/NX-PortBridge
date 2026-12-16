@@ -17,4 +17,7 @@ __pycache__/
 *.log
 *.png
 *.jpg
+!/assets/icon.jpg
+!/assets/icon.png
+/output/imagegen/
 .env*

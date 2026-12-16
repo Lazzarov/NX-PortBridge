@@ -93,6 +93,20 @@ class TestPortBridge(unittest.TestCase):
             ctx.start()
             self.addCleanup(ctx.stop)
 
+    def test_sdk_markers_are_only_detected_in_rodata(self):
+        signatures = (b"--portbridge\0sdmc:/switch/NX-PortBridge/NX-PortBridge.nro\0"
+                      b"sleep_result\0input_events\0")
+        self.program.write_bytes(nro() + signatures)
+        self.assertFalse(p.inspect_nro(self.program)["portbridge_markers"])
+        image = bytearray(nro())
+        image[4100:4100+len(signatures)] = signatures
+        self.program.write_bytes(image)
+        with patch.object(p, "CHUNK", 32):
+            self.assertTrue(p.inspect_nro(self.program)["portbridge_markers"])
+        image[4100+len(signatures)-1] = 65
+        self.program.write_bytes(image)
+        self.assertFalse(p.inspect_nro(self.program)["portbridge_markers"])
+
     def test_wire_shape_and_replay(self):
         self.assertEqual(p.HEADER.size, 92)
         file = p.make_job(self.root, self.key, self.model.snapshot["nonce"], "ping")

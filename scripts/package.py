@@ -9,7 +9,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 from portbridge import VERSION
-from portbridge.toolchain import BUILD, LOCAL, REV, check_sysmodule
+from portbridge.toolchain import BUILD, LOCAL, REV, check_launcher, check_sysmodule
 from portbridge.protocol import inspect_nro, sha
 
 
@@ -18,10 +18,11 @@ def main():
     dist.mkdir(exist_ok=True)
     target = dist/f"NX-PortBridge-{VERSION}.zip"
     check_sysmodule(BUILD/"exefs.nsp")
+    check_launcher(BUILD/"NX-PortBridge.nro")
     for nro in ("NX-PortBridge.nro","probe.nro"):
         inspect_nro(BUILD/nro)
-    members = ["README.md","Start-PortBridge.cmd","requirements.txt","server.py","AGENTS.md","HANDOFF.md",
-               "scripts/mtp.ps1","scripts/setup.ps1","scripts/package.py",
+    members = ["README.md","Start-PortBridge.cmd","requirements.txt","server.py","nxbridge.py","AGENTS.md","HANDOFF.md",
+               "assets/icon.jpg","scripts/mtp.ps1","scripts/setup.ps1","scripts/package.py",
                "build/NX-PortBridge.nro","build/exefs.nsp","build/identity.json","build/probe.nro",
                "build/portbridge.h","build/libportbridge.a"]
     for folder, pattern in (("portbridge","*.py"),("device","*"),("docs","**/*"),("examples","*"),("tests","*.py")):

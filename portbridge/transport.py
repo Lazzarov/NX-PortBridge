@@ -71,9 +71,9 @@ def diagnostics():
 
 
 @contextlib.contextmanager
-def lock(wait=True):
+def lock(wait=True, name="usb.lock"):
     LOCAL.mkdir(exist_ok=True)
-    with (LOCAL / "usb.lock").open("a+b") as f:
+    with (LOCAL / name).open("a+b") as f:
         f.seek(0)
         if os.name == "nt":
             import msvcrt

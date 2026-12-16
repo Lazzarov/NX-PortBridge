@@ -36,7 +36,23 @@ def inspect_nro(path):
         end = start + count
     if length > size or length % 4096 or segments[0] != 0:
         raise ValueError("Invalid NRO length")
-    return dict(file=path.name, size=size, sha256=sha(path), build_id=head[64:96].hex())
+    # Only inspect the NRO read-only data segment, not a trailing asset or RomFS.
+    signatures = {b"--portbridge\0", b"sdmc:/switch/NX-PortBridge/NX-PortBridge.nro\0",
+                  b"sleep_result\0", b"input_events\0"}
+    with path.open("rb") as f:
+        f.seek(segments[2])
+        remaining = segments[3]
+        tail = b""
+        while signatures and remaining:
+            part = f.read(min(remaining, CHUNK))
+            if not part:
+                raise ValueError("NRO changed during inspection")
+            remaining -= len(part)
+            data = tail + part
+            signatures = {sig for sig in signatures if sig not in data}
+            tail = data[-64:]
+    return dict(file=path.name, size=size, sha256=sha(path), build_id=head[64:96].hex(),
+                portbridge_markers=not signatures)
 
 
 def validate_path(path):

@@ -29,7 +29,8 @@ int main(void) {
     unlink(ROOT "close");
     Result service_rc = start_service();
     bool can_launch = envHasNextLoad() && appletGetAppletType() == AppletType_Application;
-    printf("\x1b[2J\x1b[2;4H\x1b[36;1mNX-PortBridge   " PB_VERSION "\x1b[0m\n\n");
+    printf("\x1b[2J\x1b[2;4H\x1b[36;1mNX-PortBridge   " PB_LAUNCHER_VERSION
+           "\x1b[0m   by " PB_AUTHOR "\n\n");
     printf("   USB service     %08x\n   Auto-sleep      %08x\n   Test launcher   %s\n\n",
            service_rc, sleep_rc, can_launch ? "Application" : "Needs Application Mode + chainload");
     printf("   X  Toggle built-in display       +  Stop USB and exit\n");
