@@ -148,7 +148,30 @@ def batch(project, folder, prefix="", verify=False):
             rel = p.relative_to(root).as_posix()
             remote = validate_path(f"{prefix}/{rel}" if prefix else rel)
             paths.append((p, remote))
-    return [push(project, p, name, verify) for p, name in paths]
+    return [sync_file(project, p, name, verify) for p, name in paths]
+
+
+def sync_file(project, source, remote=None, verify=False):
+    source = Path(source).resolve(strict=True)
+    name = validate_path(remote or source.name)
+    if source.is_relative_to(LOCAL.resolve()) or source.name.lower() in ("pair.bin", "prod.keys", "title.keys"):
+        raise ValueError("Pairing and system files are not project assets")
+    digest = sha(source)
+    try:
+        info = command("hash", project, "data/" + name)
+    except FileNotFoundError:
+        info = None
+    if info and info["sha256"] == digest and info["size"] == source.stat().st_size:
+        return {"project": project, "path": "data/" + name, "sha256": digest, "skipped": True}
+    try:
+        return {**push(project, source, name, verify), "skipped": False}
+    except (RuntimeError, OSError, subprocess.TimeoutExpired):
+        # An acknowledgement can be lost after a successful transfer.
+        from .transport import reconnect
+        reconnect()
+        if command("hash", project, "data/" + name)["sha256"] != digest:
+            raise
+        return {"project": project, "path": "data/" + name, "sha256": digest, "reconciled": True, "skipped": False}
 
 
 def watch():

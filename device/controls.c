@@ -71,6 +71,7 @@ int main(int argc, char **argv) {
     padConfigureInput(1,HidNpadStyleSet_NpadStandard);
     PadState pad;
     padInitializeDefault(&pad);
+    hidInitializeTouchScreen();
     Framebuffer fb;
     if (R_FAILED(framebufferCreate(&fb,nwindowGetDefault(),W,H,PIXEL_FORMAT_RGBA_8888,2))) return 3;
     if (R_FAILED(framebufferMakeLinear(&fb))) { framebufferClose(&fb); return 4; }
@@ -79,11 +80,34 @@ int main(int argc, char **argv) {
     u64 prior=0;
     unsigned frame=0;
     puts("Input test ready");
+    for (int i=1;i<argc;i++) printf("arg %d = %s\n",i,argv[i]);
+    pb_stage("menu");
+    pb_log("Input test ready");
+    int last_direction=0;
     while (appletMainLoop() && !pb_should_stop()) {
         padUpdate(&pad);
-        u64 held=pb_buttons(frame++,padGetButtons(&pad));
+        HidAnalogStickState l=padGetStickPos(&pad,0),r=padGetStickPos(&pad,1);
+        PbInput input={padGetButtons(&pad),l.x,l.y,r.x,r.y};
+        HidTouchScreenState screen;
+        if (hidGetTouchScreenStates(&screen,1) && screen.count>0) {
+            input.touching=1;
+            input.x=screen.touches[0].x;
+            input.y=screen.touches[0].y;
+        }
+        pb_input(frame++,&input);
+        u64 held=input.buttons;
         u64 down=held&~prior;
         prior=held;
+        int direction=(input.lx>15000 || input.rx>15000)-(input.lx< -15000 || input.rx< -15000);
+        if (direction && direction!=last_direction)
+            down |= direction>0 ? HidNpadButton_Right : HidNpadButton_Left;
+        last_direction=direction;
+        if (input.touching && input.y>=298 && input.y<504) {
+            for (int i=0;i<3;i++) {
+                int x=68+392*i;
+                if (input.x>=x && input.x<x+360) { selected=i; confirmed=true; }
+            }
+        }
         if (down&HidNpadButton_Plus) break;
         if (down&HidNpadButton_B) confirmed=false;
         if (!confirmed) {
@@ -98,9 +122,18 @@ int main(int argc, char **argv) {
         if (pb_frame_requested()) {
             pb_metric("slot",selected+1);
             pb_metric("confirmed",confirmed);
+            pb_metric("lx",input.lx);
+            pb_metric("ly",input.ly);
+            pb_metric("rx",input.rx);
+            pb_metric("ry",input.ry);
+            pb_metric("touch",input.touching);
+            pb_metric("touch_x",input.x);
+            pb_metric("touch_y",input.y);
+            printf("frame %u slot %d touch %d\n",frame,selected+1,input.touching);
             if (!pb_capture_rgba(pixels,W,H,pitch)) fputs("Capture failed\n",stderr);
         }
         framebufferEnd(&fb);
+        pb_presented();
     }
     framebufferClose(&fb);
     return 0;

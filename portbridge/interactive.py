@@ -1,6 +1,8 @@
 """One input and one correlated frame at a time, scoped to a running SDK build."""
 from pathlib import Path
 import secrets
+import json
+import math
 import tempfile
 import time
 
@@ -19,9 +21,23 @@ def mask_for(buttons):
     return mask
 
 
-def step(project, run, buttons=(), frames=1, timeout=30):
-    if not PROJECT.fullmatch(project) or not ID.fullmatch(run) or not 1 <= frames <= 600:
+def axes(value, touch=False):
+    if value is None:
+        return (0, 0)
+    if not isinstance(value, (tuple, list)) or len(value) != 2 or not all(
+            type(x) in (float, int) and math.isfinite(x) and (0 if touch else -1) <= x <= 1 for x in value):
+        raise ValueError("Touch needs two values in 0..1" if touch else "Stick needs two values in -1..1")
+    return tuple(round(x * scale) for x, scale in zip(value, (1279, 719) if touch else (32767, 32767)))
+
+
+def step(project, run, buttons=(), frames=1, timeout=30, *, left=None, right=None, touch=None, to=None):
+    if not PROJECT.fullmatch(project) or not ID.fullmatch(run) or type(frames) is not int or not 1 <= frames <= 600:
         raise ValueError("Check project, run ID and frame count (1..600)")
+    if to is not None and (touch is None or frames < 2):
+        raise ValueError("A swipe requires touch and at least two frames")
+    extended = any(value is not None for value in (left, right, touch))
+    values = (*axes(left), *axes(right), int(touch is not None), *axes(touch, True),
+              *axes(to if to is not None else touch, True))
     mask = mask_for(buttons)
     token = secrets.token_hex(16)
     with transport.lock(wait=False, name="step.lock"):
@@ -29,9 +45,18 @@ def step(project, run, buttons=(), frames=1, timeout=30):
             current = transport.state()
         if (current.get("project"), current.get("run"), current.get("phase")) != (project, run, "running"):
             raise RuntimeError("The specified project and run must be active. Check status.")
+        message = f"{token} {frames} {mask:x}"
+        if extended:
+            try:
+                sdk = json.loads(transport.read_remote(project, f"runs/{run}/sdk.json", limit=1024))
+            except FileNotFoundError as e:
+                raise RuntimeError("Wait for pb_input or rebuild the port with the 0.3 SDK.") from e
+            if sdk.get("input") != 2:
+                raise RuntimeError("This port does not support analog and touch input")
+            message += " " + " ".join(map(str, (*values, current["uptime_ms"] + int(timeout*1000))))
         with tempfile.TemporaryDirectory(prefix="pb-step-") as work:
             source = Path(work) / "input.txt"
-            source.write_text(f"{token} {frames} {mask:x}\n", encoding="ascii")
+            source.write_bytes((message + "\n").encode("ascii"))
             transport.command("put", project, f"pb-{run}.cmd", source)
         remote = f"runs/{run}/{token}.ppm"
         deadline = time.monotonic() + timeout
@@ -47,11 +72,6 @@ def step(project, run, buttons=(), frames=1, timeout=30):
                 time.sleep(.15)
         else:
             raise TimeoutError(f"No reply. Input may have been applied. Check {remote} before retrying.")
-    target = reports.artifact(run, f"{token}.ppm")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(output)
-    png = reports.frame_png(run, token)
-    image = target.with_suffix(".png")
-    image.write_bytes(png)
+    image = reports.save_frame(run, token, output, "step")
     return dict(project=project, run=run, buttons=list(buttons), frames=frames, snapshot=token,
                 png=str(image), remote=remote)

@@ -1,5 +1,10 @@
-# Include after add_executable. Call enable_portbridge(my_game).
+# Include after add_executable. Call enable_portbridge(my_game) for test targets.
+option(PORTBRIDGE "Enable PortBridge test hooks" ON)
 function(enable_portbridge target)
+    if(NOT PORTBRIDGE)
+        return()
+    endif()
+    target_compile_definitions(${target} PRIVATE PORTBRIDGE=1)
     get_filename_component(bridge_root "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/.." ABSOLUTE)
     if(NOT EXISTS "${bridge_root}/build/libportbridge.a")
         message(FATAL_ERROR "Build NX-PortBridge first using python -m portbridge build")

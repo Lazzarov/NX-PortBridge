@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 from mcp.server.fastmcp import FastMCP, Image
-from portbridge import actions, clients, reports, workflow, power, interactive
+from portbridge import actions, clients, reports, workflow, power, interactive, session, transport
 from portbridge.protocol import inspect_nro
 from portbridge.transport import collect, command, run_test, state
 
@@ -64,10 +64,69 @@ def switch_inspect(nro: str) -> dict:
 
 
 @mcp.tool()
-def switch_run(project: str, nro: str, seconds: int = 0, events: list[list[int]] | None = None) -> dict:
+def switch_run(project: str, nro: str, seconds: int = 0, events: list[list[int]] | None = None,
+               args: list[str] | None = None) -> dict:
     """Queue an authorized local test NRO. Returns its run ID. Use the PortBridge SDK for return, logs and input.
     Events are [start_frame, end_exclusive, libnx_button_mask]. Zero seconds means no cooperative time limit."""
-    return run_test(project, Path(nro), seconds, events or [])
+    return run_test(project, Path(nro), seconds, events or [], args=args or [])
+
+
+@mcp.tool()
+def switch_wait(project: str, run: str, timeout: int = 120) -> dict:
+    """Wait for this exact run and collect its results. Timeout leaves the game and USB running."""
+    session.check(project, run)
+    return transport.wait_run(project, run, timeout)
+
+
+@mcp.tool()
+def switch_restart(project: str, run: str, nro: str, seconds: int = 0,
+                   args: list[str] | None = None, wait: int = 30) -> dict:
+    """Cooperatively stop your matching test, collect it, then start a local SDK build once ready."""
+    return session.restart(project, run, nro, seconds, args or [], wait)
+
+
+@mcp.tool()
+def switch_health(project: str, run: str) -> dict:
+    """Read the SDK watchdog, FPS x100, memory counters and frame progress without fetching images."""
+    return session.health(project, run)
+
+
+@mcp.tool()
+def switch_resume(project: str, run: str) -> dict:
+    """Recover a run and latest SDK frame, stage, FPS and memory. No input or relaunch."""
+    return session.resume(project, run)
+
+
+@mcp.tool()
+def switch_history(project: str, limit: int = 20) -> list[dict]:
+    """Recent local requests and NRO identities. Requests alone do not prove execution."""
+    return session.history(project, limit)
+
+
+@mcp.tool()
+def switch_tail(project: str, run: str, name: str = "stdout.log", offset: int = 0, limit: int = 8192) -> dict:
+    """Read live stdout.log, stderr.log, metrics.tsv, game.log or failure.txt. Reuse next_offset in bytes."""
+    return session.tail(project, run, name, offset, limit)
+
+
+@mcp.tool()
+def switch_verify(project: str, run: str, nro: str | None = None) -> dict:
+    """Compare actual SD size, SHA-256 and build ID with this run's request or a specified local NRO."""
+    return session.verify(project, run, nro)
+
+
+@mcp.tool()
+def switch_sync(project: str, folder: str, prefix: str = "", verify: bool = False) -> list[dict]:
+    """Sync a selected asset tree. Skip matching SHA-256 on SD. Never delete missing files."""
+    return actions.batch(project, folder, prefix, verify)
+
+
+@mcp.tool()
+def switch_storage(action: Literal["preview", "pin", "unpin", "delete", "enable", "disable"] = "preview",
+                   project: str = "", run: str = "", file: str = "") -> dict:
+    """Preview all runs or one run. Pin/unpin/delete a run or one managed artifact. Pin important files
+    before the 15 GiB limit. Only change the global auto-clean setting with owner authorization."""
+    return session.storage(action, project, run, file)
 
 
 @mcp.tool()
@@ -84,18 +143,21 @@ def switch_report(run: str, tail_bytes: int = 4096) -> dict:
 
 
 @mcp.tool()
-def switch_step(project: str, run: str, buttons: list[str] | None = None, frames: int = 1) -> Image:
+def switch_step(project: str, run: str, buttons: list[str] | None = None, frames: int = 1,
+                left: list[float] | None = None, right: list[float] | None = None,
+                touch: list[float] | None = None, to: list[float] | None = None) -> Image:
     """Request a fresh PNG from a running, instrumented port. Optionally hold buttons for 1-600 frames.
     A B X Y STICKL STICKR L R ZL ZR PLUS MINUS LEFT UP RIGHT DOWN. Empty list requests just a frame.
-    The game continues between calls. If the call times out, check status before repeating any input."""
-    result = interactive.step(project, run, buttons or [], frames)
+    left/right=[x,y] in -1..1, Y up. touch=[x,y] in 0..1 from top left. Add to=[x,y] for a swipe over
+    2+ frames. The game continues between calls. On timeout check status before repeating any input."""
+    result = interactive.step(project, run, buttons or [], frames, left=left, right=right, touch=touch, to=to)
     return Image(data=Path(result["png"]).read_bytes(), format="png")
 
 
 @mcp.tool()
-def switch_frame(run: str) -> Image:
+def switch_frame(run: str, snapshot: str | None = None) -> Image:
     """Return the last locally collected SDK frame for this run as a PNG. Does not trigger a capture."""
-    return Image(data=reports.frame_png(run), format="png")
+    return Image(data=reports.frame_png(run, snapshot), format="png")
 
 
 @mcp.tool()

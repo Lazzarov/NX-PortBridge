@@ -84,12 +84,8 @@ int main(void) {
     consoleUpdate(NULL);
     u64 last = 0, pid = 0;
     svcGetProcessId(&pid,CUR_PROCESS_HANDLE);
-    if (can_launch && R_SUCCEEDED(service_rc)) {
-        char text[32];
-        snprintf(text,sizeof text,"%llu",(unsigned long long)pid);
-        put_text(ROOT "ready",text);
-    }
     char job[160], project[32], id[33], current[96] = "";
+    unlink(ROOT "ready");
     // A previous process may have crashed. Do not retry its command on startup.
     if (read_text(ROOT "running", current, sizeof current)) {
         if (sscanf(current,"%31s %32s",project,id)==2 && project_ok(project) && id_ok(id)) {
@@ -98,6 +94,11 @@ int main(void) {
             if (access(file,F_OK)) put_text(file, "interrupted");
         }
         unlink(ROOT "running");
+    }
+    if (can_launch && R_SUCCEEDED(service_rc)) {
+        char text[32];
+        snprintf(text,sizeof text,"%llu",(unsigned long long)pid);
+        published(ROOT "ready.tmp", ROOT "ready", text);
     }
     while (appletMainLoop()) {
         padUpdate(&pad);
@@ -124,7 +125,9 @@ int main(void) {
             char status[120] = "Waiting for USB service";
             read_text(ROOT "service.txt", status, sizeof status);
             printf("\x1b[13;4H\x1b[2K   %s    ", status);
-
+            char warning[100]="";
+            read_text(ROOT "quota.txt",warning,sizeof warning);
+            printf("\x1b[15;4H\x1b[2K   \x1b[33m%s\x1b[0m",warning);
         }
         if (can_launch && !access(ROOT "queued",F_OK) &&
             read_text(ROOT "queued",job,sizeof job) && sscanf(job,"%31s %32s",project,id)==2 &&

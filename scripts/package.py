@@ -28,9 +28,9 @@ def main():
                "assets/icon.jpg","assets/icon.png","scripts/mtp.ps1","scripts/setup.ps1","scripts/package.py",
                "build/NX-PortBridge.nro","build/exefs.nsp","build/identity.json","build/probe.nro",
                "build/portbridge.h","build/libportbridge.a","build/update-device.nro","build/controls.nro"]
-    for folder, pattern in (("portbridge","*.py"),("device","*"),("docs","**/*"),("examples","*"),("tests","*.py")):
+    for folder, pattern in (("portbridge","*.py"),("device","*"),("docs","**/*"),("examples","*"),("tests","*")):
         members.extend(p.relative_to(ROOT).as_posix() for p in (ROOT/folder).glob(pattern)
-                       if p.is_file() and p.suffix in {".py",".c",".cpp",".h",".json",".cmake",".md",".txt",".patch"})
+                       if p.is_file() and p.suffix in {".py",".c",".cpp",".cs",".h",".json",".cmake",".md",".txt",".patch"})
     if any(n.lower().endswith((".bin",".keys",".key",".log",".env")) or ".local" in n for n in members):
         raise ValueError("Unexpected local data")
     pinned = subprocess.check_output(["git","-C",str(LOCAL/"mtp"),"archive","--format=zip",REV,

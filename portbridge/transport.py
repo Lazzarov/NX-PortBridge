@@ -101,12 +101,48 @@ def lock(wait=True, name="usb.lock"):
 
 def state():
     with tempfile.TemporaryDirectory(prefix="pb-status-") as t:
-        return unpack_state(Path(mtp("state", t)).read_bytes(), KEY.read_bytes())
+        return warnings(unpack_state(Path(mtp("state", t)).read_bytes(), KEY.read_bytes()))
+
+
+def warnings(info):
+    if info.get("storage_warning"):
+        info["warning"] = ("Test storage >= 13.5 GiB. At 15 GiB the oldest eligible tests will be deleted. "
+                           "Pin important files and review storage now." if info["auto_clean"] else
+                           "Test storage >= 13.5 GiB. Automatic removal is disabled.")
+        if info["test_bytes"] >= info["storage_limit"] and not info["reclaimable"]:
+            info["warning"] = "At least 15 GiB in protected runs. Review pins and active tests."
+    return info
+
+
+def reconnect(seconds=20):
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            return state()
+        except (RuntimeError, OSError, subprocess.TimeoutExpired):
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(.6)
 
 
 def command(op, project="default", path="", source=None, arg=0, tx=None):
+    try:
+        return _command(op, project, path, source, arg, tx)
+    except FileNotFoundError:
+        raise
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+        # A read is safe to repeat from this exact offset. Never replay a write or an input.
+        if op not in ("get", "list", "hash") or str(exc).startswith(("Update the paired", op + ":")):
+            raise
+        reconnect(12)
+        return _command(op, project, path, source, arg, tx)
+
+
+def _command(op, project, path, source, arg, tx):
     with lock(), tempfile.TemporaryDirectory(prefix="pb-send-") as t:
         before = state()
+        if (op in ("hash", "storage") or (op == "run" and "\n--args\n" in path)) and "test_bytes" not in before:
+            raise RuntimeError("Update the paired device to 0.3.0 first.")
         if op == "screen" and arg and before.get("version") == "0.1.0":
             raise RuntimeError("Update NX-PortBridge first. Legacy screen-off can leave the display black.")
         if op == "run" and not before["launcher"]:
@@ -119,7 +155,7 @@ def command(op, project="default", path="", source=None, arg=0, tx=None):
             if op == "stop" and mtp("detect") == "offline":
                 return {"result": "USB disconnected after stop, final acknowledgement unavailable"}
             try:
-                after = state()
+                after = reconnect()
             except Exception:
                 raise RuntimeError(f"Unknown delivery for {job.stem}. Check status before retrying.") from exc
         if after["ack"] != job.stem or after["nonce"] == before["nonce"]:
@@ -128,10 +164,10 @@ def command(op, project="default", path="", source=None, arg=0, tx=None):
             raise FileNotFoundError(path)
         if after["result"] != "ok":
             raise RuntimeError(f"{op}: {after['result']}")
-        if op in ("get", "list"):
+        if op in ("get", "list") or (op == "storage" and not arg):
             data = check_chunk(Path(mtp("data", t)).read_bytes(), after)
             return data, after["size"]
-        return after
+        return warnings(after)
 
 
 def read_remote(project, path, limit=32 << 20):
@@ -153,32 +189,88 @@ def collect(project, run, live=False):
     dest = REPORTS / run
     dest.mkdir(parents=True, exist_ok=True)
     stored = {}
-    files = ("stdout.log", "stderr.log", "metrics.tsv", "frame.ppm", "exit.txt")
+    partial = {}
+    files = ("stdout.log", "stderr.log", "metrics.tsv", "exit.txt", "game.log", "stage.txt",
+             "health.json", "failure.txt")
     for name in files:
         try:
-            data = read_remote(project, f"runs/{run}/{name}")
+            path = f"runs/{run}/{name}"
+            data, length = command("get", project, path)
+            if length > 32 << 20:
+                # Large or continuously growing logs must not block crash collection.
+                data, _ = command("get", project, path, arg=length-CHUNK)
+                partial[name] = {"size_at_read": length, "from_byte": length-CHUNK}
+            elif length > len(data):
+                result = bytearray(data)
+                while len(result) < length:
+                    chunk, _ = command("get", project, path, arg=len(result))
+                    if not chunk:
+                        raise ValueError(f"{path} truncated during collection")
+                    result.extend(chunk[:length-len(result)])
+                data = bytes(result)
         except FileNotFoundError:
             continue
         (dest / name).write_bytes(data)
         stored[name] = len(data)
+    from . import reports
+    try:
+        token = read_remote(project, f"runs/{run}/latest.txt", limit=64).decode("ascii").strip()
+    except FileNotFoundError:
+        token = "frame"
+    if token == "frame" or ID.fullmatch(token):
+        try:
+            data = read_remote(project, f"runs/{run}/{token}.ppm", limit=1920*1080*3+128)
+        except FileNotFoundError:
+            pass
+        else:
+            reports.save_frame(run, token, data, "collect")
+            stored[token + ".ppm"] = len(data)
     if not stored and not live:
         raise RuntimeError(f"No report for {run}. Check the launcher and the linked test library.")
-    return {"run": run, "files": stored, "directory": str(dest)}
+    (dest / "partial.json").write_text(json.dumps(partial), encoding="utf-8")
+    return {"run": run, "files": stored, "tails_only": partial, "directory": str(dest)}
 
 
-def run_test(project, source, seconds=0, events=(), wait=0):
+def run_test(project, source, seconds=0, events=(), wait=0, args=()):
+    if not 0 <= wait <= 86400:
+        raise ValueError("Invalid host wait")
     tx = secrets.token_hex(16)
     dest = REPORTS / tx
     dest.mkdir(parents=True)
-    spec = {"project": project, "run": tx, "nro": inspect_nro(source), "plan": plan(seconds, events)}
+    spec = {"project": project, "run": tx, "nro": inspect_nro(source), "plan": plan(seconds, events, args),
+            "created": time.time()}
     (dest / "request.json").write_text(json.dumps(spec, indent=2), encoding="utf-8")
     info = command("run", project, spec["plan"], source, tx=tx)
     if not wait:
+        # A chainload can briefly report no foreground process. Keep the signed
+        # command acknowledgement, but sample the same run again before returning.
+        for delay in (.15, .35, .7, 1):
+            if info["phase"] != "interrupted":
+                break
+            time.sleep(delay)
+            try:
+                latest = state()
+            except (OSError, RuntimeError, subprocess.TimeoutExpired):
+                info["phase"] = "unconfirmed"
+                break
+            if (latest.get("project"), latest["run"]) != (project, tx):
+                raise RuntimeError(f"Run changed after acknowledgement. Recover {tx} with collect.")
+            info.update(phase=latest["phase"], launcher=latest["launcher"])
         return info
+    return wait_run(project, tx, wait, info)
+
+
+def wait_run(project, tx, wait=120, info=None):
+    if not ID.fullmatch(tx) or not 1 <= wait <= 86400:
+        raise ValueError("Check run ID and timeout (1..86400 seconds)")
+    dest = REPORTS / tx
+    dest.mkdir(parents=True, exist_ok=True)
+    if info is None:
+        info = reconnect(min(wait, 20))
     deadline = time.monotonic() + wait
     interrupted_since = None
     while time.monotonic() < deadline:
-        if info["run"] != tx:
+        if info["run"] != tx or info.get("project", project) != project:
             raise RuntimeError(f"Run changed. Recover {tx} with collect.")
         # A fast WPD read can land between the launcher's queue rename and
         # publication of its owner PID. Recheck a transient interruption.
@@ -194,7 +286,7 @@ def run_test(project, source, seconds=0, events=(), wait=0):
                 until = min(deadline, time.monotonic() + 12)
                 while time.monotonic() < until and not info["launcher"]:
                     time.sleep(0.5)
-                    info = state()
+                    info = reconnect(5)
                     if info["run"] != tx:
                         raise RuntimeError(f"Run changed. Recover {tx} with collect.")
             result = collect(project, tx, live=True)

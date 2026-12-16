@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-from . import VERSION, actions, clients, power, reports, workflow
+from . import VERSION, actions, clients, power, reports, workflow, session
 from .protocol import inspect_nro
 from .transport import (BUILD, ROOT, collect, command, diagnostics, install, run_test, stage, state)
 from .toolchain import build
@@ -16,7 +16,7 @@ def main():
     p = sub.add_parser("guard", help="control the independent Windows power request")
     p.add_argument("action", choices=("status", "auto", "start", "stop"), default="status", nargs="?")
     sub.add_parser("guide", help="print the bundled agent guide without connecting to USB")
-    sub.add_parser("update-device", help="upgrade the paired 0.1.0 service and launcher, keeping backups on SD")
+    sub.add_parser("update-device", help="upgrade a recognized paired release, keeping backups on SD")
     p = sub.add_parser("config", help="generate local MCP stdio settings")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--format", choices=clients.FORMATS, default="mcp")
@@ -35,12 +35,42 @@ def main():
     p.add_argument("run")
     p.add_argument("buttons", nargs="*")
     p.add_argument("--frames", type=int, default=1)
+    for axis in ("left", "right", "touch", "to"):
+        p.add_argument("--" + axis, nargs=2, type=float, metavar=("X", "Y"))
+    p = sub.add_parser("storage", help="inspect and manage test artifacts only")
+    p.add_argument("action", choices=session.STORAGE, default="preview", nargs="?")
+    for arg in ("project", "run", "file"):
+        p.add_argument(arg, nargs="?", default="")
+    p = sub.add_parser("history")
+    p.add_argument("project")
+    p.add_argument("--limit", type=int, default=20)
+    p = sub.add_parser("frame")
+    p.add_argument("run")
+    p.add_argument("--snapshot")
+    for task in ("wait", "resume", "health", "tail", "verify", "restart"):
+        p = sub.add_parser(task)
+        p.add_argument("project")
+        p.add_argument("run")
+        if task == "wait":
+            p.add_argument("--timeout", type=int, default=120)
+        if task == "tail":
+            p.add_argument("--name", choices=session.LOGS, default="stdout.log")
+            p.add_argument("--offset", type=int, default=0)
+            p.add_argument("--limit", type=int, default=8192)
+        if task == "verify":
+            p.add_argument("--nro", type=Path)
+        if task == "restart":
+            p.add_argument("nro", type=Path)
+            p.add_argument("--seconds", type=int, default=0)
+            p.add_argument("--arg", action="append", default=[])
+            p.add_argument("--wait", type=int, default=30)
     p = sub.add_parser("run")
     p.add_argument("project")
     p.add_argument("nro", type=Path)
     p.add_argument("--wait", type=int, default=0, help="host wait in seconds, 0 returns after acknowledgement")
     p.add_argument("--seconds", type=int, default=0, help="optional cooperative test budget, 0 = unlimited")
     p.add_argument("--events", type=Path, help="JSON array of [first frame, end frame, libnx button mask]")
+    p.add_argument("--arg", action="append", default=[], help="one game argument, repeat as needed")
     p = sub.add_parser("collect")
     p.add_argument("project")
     p.add_argument("run")
@@ -65,6 +95,23 @@ def main():
         return
     if c == "config": return clients.export_configs() if args.export else clients.config(args.format)
     if c == "report": return reports.report(args.run, args.tail_bytes)
+    if c == "frame":
+        image = reports.frame_png(args.run, args.snapshot)
+        name = args.snapshot or reports.latest_frame(args.run)["snapshot"]
+        path = reports.artifact(args.run, name + ".png")
+        path.write_bytes(image)
+        return {"source": "local_cache", "png": str(path), "snapshot": name}
+    if c == "storage": return session.storage(args.action, args.project, args.run, args.file)
+    if c == "history": return session.history(args.project, args.limit)
+    if c == "wait":
+        from .transport import wait_run
+        session.check(args.project, args.run)
+        return wait_run(args.project, args.run, args.timeout)
+    if c == "resume": return session.resume(args.project, args.run)
+    if c == "health": return session.health(args.project, args.run)
+    if c == "tail": return session.tail(args.project, args.run, args.name, args.offset, args.limit)
+    if c == "verify": return session.verify(args.project, args.run, args.nro)
+    if c == "restart": return session.restart(args.project, args.run, args.nro, args.seconds, args.arg, args.wait)
     if c == "pipeline": return workflow.pipeline(args.profile, args.build_only)
     if c == "symbolize": return workflow.symbolize(args.elf, args.offsets)
     if c == "doctor": return actions.doctor()
@@ -88,10 +135,11 @@ def main():
     if c == "probe": return actions.probe(args.wait)
     if c == "step":
         from .interactive import step
-        return step(args.project, args.run, args.buttons, args.frames)
+        return step(args.project, args.run, args.buttons, args.frames,
+                    left=args.left, right=args.right, touch=args.touch, to=args.to)
     if c == "run":
         events = json.loads(args.events.read_text(encoding="utf-8-sig")) if args.events else []
-        return run_test(args.project, args.nro, args.seconds, events, args.wait)
+        return run_test(args.project, args.nro, args.seconds, events, args.wait, args.arg)
     if c == "collect": return collect(args.project, args.run)
     if c == "list": return actions.files(args.project, args.remote)
     if c == "get": return actions.pull(args.project, args.remote)

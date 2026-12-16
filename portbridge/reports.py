@@ -3,6 +3,8 @@ import json
 import re
 import struct
 import zlib
+import hashlib
+import time
 from .protocol import ID
 from .transport import REPORTS
 
@@ -23,12 +25,16 @@ def report(run, tail_bytes=4096):
         raise ValueError("tail_bytes must be in 1..16384 per file")
     request = artifact(run, "request.json")
     info = {"run": run, "source": "local_cache", "files": {}}
+    partial = artifact(run, "partial.json")
+    if partial.is_file() and partial.stat().st_size <= 4096:
+        info["tails_only"] = json.loads(partial.read_text(encoding="utf-8"))
     if request.is_file() and request.stat().st_size <= 32768:
         spec = json.loads(request.read_text(encoding="utf-8"))
         if spec.get("run") != run:
             raise ValueError("Run ID mismatch in local request")
         info.update(project=spec["project"], nro=spec["nro"])
-    for name in ("exit.txt", "metrics.tsv", "stderr.log", "stdout.log"):
+    for name in ("exit.txt", "metrics.tsv", "stderr.log", "stdout.log", "game.log", "failure.txt",
+                 "stage.txt", "health.json"):
         file = artifact(run, name)
         if file.is_file():
             with file.open("rb") as stream:
@@ -37,17 +43,55 @@ def report(run, tail_bytes=4096):
                 data = stream.read(tail_bytes)
             info["files"][name] = {"size": size, "truncated": size > tail_bytes,
                                    "tail": data.decode("utf-8", errors="replace")}
-    info["frame_available"] = artifact(run, "frame.ppm").is_file()
+    latest = latest_frame(run)
+    info["frame_available"] = artifact(run, latest["snapshot"] + ".ppm").is_file()
+    if info["frame_available"]:
+        info["frame"] = latest
     if not request.exists() and not info["files"] and not info["frame_available"]:
         raise FileNotFoundError("Run not cached. Collect this project and run first.")
     return info
 
 
+def latest_frame(run):
+    path = artifact(run, "frame.json")
+    if path.is_file() and path.stat().st_size <= 1024:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        tag = data["snapshot"]
+        if tag == "frame" or ID.fullmatch(tag):
+            return data
+        raise ValueError("Invalid cached frame ID")
+    return {"snapshot": "frame", "source": "legacy_cache"}
+
+
+def save_frame(run, token, data, source):
+    if token != "frame" and not ID.fullmatch(token):
+        raise ValueError("Invalid snapshot ID")
+    target = artifact(run, token + ".ppm")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    png = encode_png(data)
+    for ext, raw in ((".ppm", data), (".png", png), (".json", json.dumps({
+            "snapshot": token, "received_at": time.time(), "source": source, "size": len(data),
+            "sha256": hashlib.sha256(data).hexdigest()}).encode())):
+        path = artifact(run, ("frame" if ext == ".json" else token) + ext)
+        tmp = artifact(run, path.name + f".{time.time_ns()}.tmp")
+        tmp.write_bytes(raw)
+        tmp.replace(path)
+    return target.with_suffix(".png")
+
+
 def frame_png(run, snapshot=None):
     """Losslessly package the SDK's P6 RGB pixels for MCP clients that accept PNG."""
-    if snapshot is not None and not ID.fullmatch(snapshot):
+    if snapshot is None:
+        snapshot = latest_frame(run)["snapshot"]
+    if snapshot != "frame" and not ID.fullmatch(snapshot):
         raise ValueError("Invalid snapshot ID")
-    with artifact(run, (snapshot or "frame") + ".ppm").open("rb") as stream:
+    with artifact(run, snapshot + ".ppm").open("rb") as stream:
+        return encode_png(stream.read(1920*1080*3+129))
+
+
+def encode_png(raw):
+    import io
+    with io.BytesIO(raw) as stream:
         if stream.readline(4) != b"P6\n":
             raise ValueError("Expected a PortBridge RGB frame")
         match = re.fullmatch(rb"([0-9]{1,4}) ([0-9]{1,4})\n", stream.readline(16))

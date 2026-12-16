@@ -8,7 +8,8 @@ import secrets
 import struct
 
 HEADER = struct.Struct("<8s16s16sII32sIQ")
-OPS = {"run": 1, "put": 2, "get": 3, "list": 4, "cancel": 5, "screen": 6, "stop": 7, "ping": 8}
+OPS = {"run": 1, "put": 2, "get": 3, "list": 4, "cancel": 5, "screen": 6, "stop": 7, "ping": 8,
+       "hash": 9, "storage": 10}
 CHUNK = 1 << 20
 MAX_JOB = 512 << 20
 ID = re.compile(r"[0-9a-f]{32}")
@@ -62,7 +63,7 @@ def validate_path(path):
     return path
 
 
-def plan(seconds=0, events=()):
+def plan(seconds=0, events=(), args=()):
     if not 0 <= seconds <= 86400 or len(events) > 128:
         raise ValueError("Invalid test budget or event count")
     rows = [str(int(seconds * 1000))]
@@ -70,13 +71,21 @@ def plan(seconds=0, events=()):
         if not (0 <= start < end < 2**32 and 0 <= mask < 2**64):
             raise ValueError("Invalid input interval")
         rows.append(f"{start} {end} {mask:x}")
-    return "\n".join(rows) + "\n"
+    if not isinstance(args, (tuple, list)) or len(args) > 32 or any(
+            not isinstance(a, str) or not a or re.search(r"[\n\r\x00]", a) for a in args):
+        raise ValueError("Supply up to 32 non-empty, single-line arguments")
+    if args:
+        rows.extend(["--args", *args])
+    text = "\n".join(rows) + "\n"
+    if len(text.encode()) > 4096:
+        raise ValueError("Plan exceeds 4096 bytes")
+    return text
 
 
 def make_job(folder, key, nonce, op, project="default", path="", source=None, arg=0, tx=None):
     if len(key) != 32 or not ID.fullmatch(nonce) or not PROJECT.fullmatch(project):
         raise ValueError("Invalid pairing, nonce or project")
-    if op in ("put", "get") or (op == "list" and path):
+    if op in ("put", "get", "hash") or (op in ("list", "storage") and path):
         validate_path(path)
     if op == "cancel" and not ID.fullmatch(path):
         raise ValueError("Expected a run id")
