@@ -1,0 +1,365 @@
+diff --git a/include/SwitchMtpDatabase.h b/include/SwitchMtpDatabase.h
+index 43bde1b..c4754f6 100644
+--- a/include/SwitchMtpDatabase.h
++++ b/include/SwitchMtpDatabase.h
+@@ -525,62 +525,7 @@ public:
+         MtpObjectProperty property,
+         MtpDataPacket& packet)
+     {
+-        DbEntry entry;
+-        MtpStringBuffer buffer;
+-        std::string oldname;
+-        std::string newname;
+-        path oldpath;
+-        path newpath;
+-
+-        VLOG(1) << __PRETTY_FUNCTION__
+-                << " handle: " << handle
+-                << " property: " << MtpDebug::getObjectPropCodeName(property);
+-
+-        if (handle == MTP_PARENT_ROOT || handle == 0)
+-            return MTP_RESPONSE_INVALID_OBJECT_HANDLE;
+-
+-        switch(property)
+-        {
+-            case MTP_PROPERTY_OBJECT_FILE_NAME:
+-                try {
+-                    entry = db.at(handle);
+-
+-                    packet.getString(buffer);
+-                    newname = strdup(buffer);
+-
+-                    oldpath /= entry.path;
+-                    newpath /= oldpath.parent_path() / newname; //TODO: compare with branch_path
+-
+-                    rename(oldpath, newpath);
+-
+-                    db.at(handle).display_name = newname;
+-                    db.at(handle).path = newpath.string();
+-                } catch (filesystem_error& fe) {
+-                    LOG(ERROR) << fe.what();
+-                    return MTP_RESPONSE_DEVICE_BUSY;
+-                } catch (std::exception& e) {
+-                    LOG(ERROR) << e.what();
+-                    return MTP_RESPONSE_GENERAL_ERROR;
+-                } catch (...) {
+-                    LOG(ERROR) << "An unexpected error has occurred";
+-                    return MTP_RESPONSE_GENERAL_ERROR;
+-                }
+-
+-                break;
+-            case MTP_PROPERTY_PARENT_OBJECT:
+-                try {
+-                    entry = db.at(handle);
+-                    entry.parent = packet.getUInt32();
+-                }
+-                catch (...) {
+-                    LOG(ERROR) << "Could not change parent object for handle "
+-                               << handle;
+-                    return MTP_RESPONSE_GENERAL_ERROR;
+-                }
+-            default: return MTP_RESPONSE_OPERATION_NOT_SUPPORTED; break;
+-        }
+-        
+-        return MTP_RESPONSE_OK;
++        return MTP_RESPONSE_OPERATION_NOT_SUPPORTED;
+     }
+ 
+     virtual MtpResponseCode getDevicePropertyValue(
+diff --git a/source/MtpServer.cpp b/source/MtpServer.cpp
+index aaed4b6..182957f 100644
+--- a/source/MtpServer.cpp
++++ b/source/MtpServer.cpp
+@@ -39,6 +39,10 @@
+ 
+ #include "log.h"
+ 
++extern bool bridge_poll();
++extern void bridge_received();
++extern void bridge_refresh(const char*);
++
+ namespace android {
+ 
+ static const MtpOperationCode kSupportedOperationCodes[] = {
+@@ -52,7 +56,6 @@ static const MtpOperationCode kSupportedOperationCodes[] = {
+     MTP_OPERATION_GET_OBJECT_INFO,
+     MTP_OPERATION_GET_OBJECT,
+     MTP_OPERATION_GET_THUMB,
+-    MTP_OPERATION_DELETE_OBJECT,
+     MTP_OPERATION_SEND_OBJECT_INFO,
+     MTP_OPERATION_SEND_OBJECT,
+ //    MTP_OPERATION_INITIATE_CAPTURE,
+@@ -63,30 +66,21 @@ static const MtpOperationCode kSupportedOperationCodes[] = {
+ //    MTP_OPERATION_POWER_DOWN,
+     MTP_OPERATION_GET_DEVICE_PROP_DESC,
+     MTP_OPERATION_GET_DEVICE_PROP_VALUE,
+-    MTP_OPERATION_SET_DEVICE_PROP_VALUE,
+-    MTP_OPERATION_RESET_DEVICE_PROP_VALUE,
+ //    MTP_OPERATION_TERMINATE_OPEN_CAPTURE,
+-    MTP_OPERATION_MOVE_OBJECT,
+ //    MTP_OPERATION_COPY_OBJECT,
+     MTP_OPERATION_GET_PARTIAL_OBJECT,
+ //    MTP_OPERATION_INITIATE_OPEN_CAPTURE,
+     MTP_OPERATION_GET_OBJECT_PROPS_SUPPORTED,
+     MTP_OPERATION_GET_OBJECT_PROP_DESC,
+     MTP_OPERATION_GET_OBJECT_PROP_VALUE,
+-    MTP_OPERATION_SET_OBJECT_PROP_VALUE,
+     MTP_OPERATION_GET_OBJECT_PROP_LIST,
+ //    MTP_OPERATION_SET_OBJECT_PROP_LIST,
+ //    MTP_OPERATION_GET_INTERDEPENDENT_PROP_DESC,
+ //    MTP_OPERATION_SEND_OBJECT_PROP_LIST,
+     MTP_OPERATION_GET_OBJECT_REFERENCES,
+-    MTP_OPERATION_SET_OBJECT_REFERENCES,
+ //    MTP_OPERATION_SKIP,
+     // Android extension for direct file IO
+     MTP_OPERATION_GET_PARTIAL_OBJECT_64,
+-    MTP_OPERATION_SEND_PARTIAL_OBJECT,
+-    MTP_OPERATION_TRUNCATE_OBJECT,
+-    MTP_OPERATION_BEGIN_EDIT_OBJECT,
+-    MTP_OPERATION_END_EDIT_OBJECT,
+ };
+ 
+ static const MtpEventCode kSupportedEventCodes[] = {
+@@ -163,12 +157,12 @@ void MtpServer::run() {
+     VLOG(1) << "MtpServer::run";
+ 
+     mRunning = true;
+-    while (mRunning) {
++    while (mRunning && bridge_poll()) {
+         
+-        consoleUpdate(NULL);
++
+                 
+         int ret = mRequest.read(usb);
+-        if (ret < 0) {
++        if (ret < 12 || ret > 32) {
+             VLOG(2) << "request read returned " << ret;
+             continue;
+         }
+@@ -329,6 +323,12 @@ bool MtpServer::handleRequest() {
+         mSendObjectHandle = kInvalidObjectHandle;
+     }
+ 
++    bool supported = false;
++    for (auto op : kSupportedOperationCodes) supported |= (op == operation);
++    if (!supported) {
++        mResponse.setResponseCode(MTP_RESPONSE_OPERATION_NOT_SUPPORTED);
++        return true;
++    }
+     switch (operation) {
+         case MTP_OPERATION_GET_DEVICE_INFO:
+             response = doGetDeviceInfo();
+@@ -469,17 +469,17 @@ MtpResponseCode MtpServer::doGetDeviceInfo() {
+     mData.putAUInt16(playbackFormats);  // Playback Formats
+ 
+     //property_get("ro.product.manufacturer", prop_value, "unknown manufacturer");
+-    string.set("unknown manufacturer");
++    string.set("PortBridge");
+     mData.putString(string);   // Manufacturer
+ 
+     //property_get("ro.product.model", prop_value, "MTP Device");
+-    string.set("MTP Device");
++    string.set("NX-PortBridge");
+     mData.putString(string);   // Model
+     string.set("1.0");
+     mData.putString(string);   // Device Version
+ 
+     //property_get("ro.serialno", prop_value, "????????");
+-    string.set("????????");
++    string.set("NXPORTBRIDGE1");
+     mData.putString(string);   // Serial Number
+ 
+     delete playbackFormats;
+@@ -780,11 +780,11 @@ static int send_file(USBMtpInterface* usb, struct mtp_file_range * mfr)
+         else
+             blocksize = actualsize - j;
+     
+-        read(mfr->fd, &buffer[ofs], blocksize);
++        if (read(mfr->fd, &buffer[ofs], blocksize) != blocksize) { free(buffer); return -1; }
+         j += blocksize;
+         ofs += blocksize;
+     
+-        usb->write((const char*)buffer, ofs);
++        if (usb->write((const char*)buffer, ofs) != ofs) { free(buffer); return -1; }
+         ofs = 0;
+     } while(j < actualsize);
+ 
+@@ -806,8 +806,11 @@ static int receive_file(USBMtpInterface* usb, struct mtp_file_range * mfr)
+     do
+     {
+         size = usb->read((char*)buffer, 16384);
++        if (size <= 0 || size > mfr->length - total || write(mfr->fd, buffer, size) != size) {
++            free(buffer);
++            return -1;
++        }
+         total += size;
+-        write(mfr->fd, buffer, size);
+     } while(total < mfr->length);
+ 
+     free(buffer);
+@@ -827,6 +830,7 @@ MtpResponseCode MtpServer::doGetObject() {
+         return result;
+ 
+     struct mtp_file_range mfr;
++    bridge_refresh(pathBuf.c_str());
+     mfr.fd = open(pathBuf.c_str(), O_RDONLY);
+     if (mfr.fd < 0) {
+         return MTP_RESPONSE_GENERAL_ERROR;
+@@ -887,10 +891,12 @@ MtpResponseCode MtpServer::doGetPartialObject(MtpOperationCode operation) {
+     int result = mDatabase->getObjectFilePath(handle, pathBuf, fileLength, format);
+     if (result != MTP_RESPONSE_OK)
+         return result;
+-    if (offset + length > fileLength)
++    if (offset > (uint64_t)fileLength) return MTP_RESPONSE_INVALID_PARAMETER;
++    if (length > fileLength - offset)
+         length = fileLength - offset;
+ 
+     mtp_file_range  mfr;
++    bridge_refresh(pathBuf.c_str());
+     mfr.fd = open(pathBuf.c_str(), O_RDONLY);
+     if (mfr.fd < 0) {
+         return MTP_RESPONSE_GENERAL_ERROR;
+@@ -922,8 +928,9 @@ MtpResponseCode MtpServer::doSendObjectInfo() {
+     if (!storage)
+         return MTP_RESPONSE_INVALID_STORAGE_ID;
+ 
+-    // special case the root
+-    if (parent == MTP_PARENT_ROOT) {
++    if (parent != 0 && parent != MTP_PARENT_ROOT)
++        return MTP_RESPONSE_INVALID_PARENT_OBJECT;
++    if (parent == 0 || parent == MTP_PARENT_ROOT) {
+         path = storage->getPath();
+         parent = 0;
+     } else {
+@@ -966,7 +973,12 @@ MtpResponseCode MtpServer::doSendObjectInfo() {
+ 
+     if (path[path.size() - 1] != '/')
+         path += "/";
+-    path += (const char *)name;
++    const char* job = (const char*)name;
++    if (format == MTP_FORMAT_ASSOCIATION || strlen(job) != 36 ||
++        strspn(job, "0123456789abcdef") != 32 || strcmp(job + 32, ".bin") ||
++        mSendObjectFileSize < 124 || mSendObjectFileSize > (512u << 20))
++        return MTP_RESPONSE_ACCESS_DENIED;
++    path += "incoming.bin";
+ 
+     // check space first
+     if (mSendObjectFileSize > storage->getFreeSpace())
+@@ -1028,16 +1040,24 @@ MtpResponseCode MtpServer::doSendObject() {
+         goto done;
+     }
+     initialData = ret - MTP_CONTAINER_HEADER_SIZE;
++    if ((uint64_t)initialData > mSendObjectFileSize) {
++        result = MTP_RESPONSE_GENERAL_ERROR;
++        goto done;
++    }
+ 
+     mtp_file_range  mfr;
+-    mfr.fd = open(mSendObjectFilePath.c_str(), O_RDWR | O_CREAT | O_TRUNC, S_IRUSR | S_IWUSR);
++    mfr.fd = open(mSendObjectFilePath.c_str(), O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR);
+     if (mfr.fd < 0) {
+         result = MTP_RESPONSE_GENERAL_ERROR;
+         goto done;
+     }
+ 
+-    if (initialData > 0)
+-        ret = write(mfr.fd, mData.getData(), initialData);
++    if (initialData && write(mfr.fd, mData.getData(), initialData) != initialData) {
++        close(mfr.fd);
++        unlink(mSendObjectFilePath.c_str());
++        result = MTP_RESPONSE_GENERAL_ERROR;
++        goto done;
++    }
+ 
+     if (mSendObjectFileSize - initialData > 0) {
+         mfr.offset = initialData;
+@@ -1050,7 +1070,7 @@ MtpResponseCode MtpServer::doSendObject() {
+ 
+         VLOG(2) << "receiving " << mSendObjectFilePath.c_str();
+         // transfer the file
+-        int ret = receive_file(mUSB, &mfr);
++        ret = receive_file(mUSB, &mfr);
+         VLOG(2) << "MTP_RECEIVE_FILE returned " << ret;
+     }
+     close(mfr.fd);
+@@ -1067,8 +1087,9 @@ done:
+     // reset so we don't attempt to send the data back
+     mData.reset();
+ 
+-    mDatabase->endSendObject(mSendObjectFilePath, mSendObjectHandle, mSendObjectFormat,
+-            result == MTP_RESPONSE_OK);
++    // Commands are consumed by the application, never exposed as readable objects.
++    mDatabase->endSendObject(mSendObjectFilePath, mSendObjectHandle, mSendObjectFormat, false);
++    if (result == MTP_RESPONSE_OK) bridge_received();
+     mSendObjectHandle = kInvalidObjectHandle;
+     mSendObjectFormat = 0;
+     return result;
+diff --git a/source/USBMtpInterface.cpp b/source/USBMtpInterface.cpp
+index 3812ee6..a276cb4 100644
+--- a/source/USBMtpInterface.cpp
++++ b/source/USBMtpInterface.cpp
+@@ -39,9 +39,9 @@ ssize_t USBMtpInterface::read(char *ptr, size_t len)
+ }
+ ssize_t USBMtpInterface::write(const char *ptr, size_t len)
+ {
+-    return usbTransfer(interface_index, EP_IN, UsbDirection_Write, (void*)ptr, len, UINT64_MAX);
++    return usbTransfer(interface_index, EP_IN, UsbDirection_Write, (void*)ptr, len, 5000000000ULL);
+ }
+ ssize_t USBMtpInterface::sendEvent(const char *ptr, size_t len)
+ {
+-    return usbTransfer(interface_index, EP_INT, UsbDirection_Write, (void*)ptr, len, UINT64_MAX);
++    return usbTransfer(interface_index, EP_INT, UsbDirection_Write, (void*)ptr, len, 5000000000ULL);
+ }
+\ No newline at end of file
+diff --git a/source/usb.c b/source/usb.c
+index 667ad64..85065f6 100644
+--- a/source/usb.c
++++ b/source/usb.c
+@@ -67,9 +67,9 @@ Result usbInitialize(struct usb_device_descriptor *device_descriptor, u32 num_in
+                 // Send manufacturer
+                 if (R_SUCCEEDED(rc)) rc = usbDsAddUsbStringDescriptor(&iManufacturer, "Nintendo");
+                 // Send product
+-                if (R_SUCCEEDED(rc)) rc = usbDsAddUsbStringDescriptor(&iProduct, "Nintendo Switch");
++                if (R_SUCCEEDED(rc)) rc = usbDsAddUsbStringDescriptor(&iProduct, "NX-PortBridge");
+                 // Send serial number
+-                if (R_SUCCEEDED(rc)) rc = usbDsAddUsbStringDescriptor(&iSerialNumber, "SerialNumber");
++                if (R_SUCCEEDED(rc)) rc = usbDsAddUsbStringDescriptor(&iSerialNumber, "NXPORTBRIDGE1");
+                 
+                 // Send device descriptors
+                 device_descriptor->iManufacturer = iManufacturer;
+@@ -139,7 +139,7 @@ Result usbInitialize(struct usb_device_descriptor *device_descriptor, u32 num_in
+         }
+         
+         if (R_FAILED(rc)) {
+-            usbExit();
++            usbDsExit();
+         }
+     }
+     
+@@ -319,7 +319,7 @@ static Result _usbCommsTransfer(usbCommsEndpoint *ep, UsbDirection dir, const vo
+     UsbDsReportData reportdata;
+ 
+     //Makes sure endpoints are ready for data-transfer / wait for init if needed.
+-    rc = usbDsWaitReady(UINT64_MAX);
++    rc = usbDsWaitReady(300000000ULL);
+     if (R_FAILED(rc)) return rc;
+ 
+     while(size)
+@@ -355,7 +355,7 @@ static Result _usbCommsTransfer(usbCommsEndpoint *ep, UsbDirection dir, const vo
+         if (R_FAILED(rc))
+         {
+             usbDsEndpoint_Cancel(ep->endpoint);
+-            eventWait(&ep->endpoint->CompletionEvent, UINT64_MAX);
++            eventWait(&ep->endpoint->CompletionEvent, 500000000ULL);
+             eventClear(&ep->endpoint->CompletionEvent);
+             return rc;
+         }
+@@ -388,7 +388,7 @@ static Result _usbCommsTransfer(usbCommsEndpoint *ep, UsbDirection dir, const vo
+ size_t usbTransfer(u32 interface, u32 endpoint, UsbDirection dir, void* buffer, size_t size, u64 timeout)
+ {
+     size_t transferredSize=-1;
+-    u32 state=0;
++    UsbState state=UsbState_Detached;
+     Result rc, rc2;
+     bool initialized;
+ 
