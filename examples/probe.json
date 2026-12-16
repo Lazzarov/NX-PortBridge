@@ -1,0 +1,10 @@
+{
+  "project": "selftest",
+  "root": "..",
+  "build": [["{python}", "-m", "portbridge", "build"]],
+  "nro": "build/probe.nro",
+  "seconds": 15,
+  "wait": 60,
+  "events": [[2, 6, 1]],
+  "expect": ["foreground entered", "returning to launcher"]
+}

@@ -1,0 +1,10 @@
+# Include after add_executable. Call enable_portbridge(my_game).
+function(enable_portbridge target)
+    get_filename_component(bridge_root "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/.." ABSOLUTE)
+    if(NOT EXISTS "${bridge_root}/build/libportbridge.a")
+        message(FATAL_ERROR "Build NX-PortBridge first using python -m portbridge build")
+    endif()
+    target_include_directories(${target} PRIVATE "${bridge_root}/build")
+    target_link_options(${target} PRIVATE "-Wl,--wrap=main")
+    target_link_libraries(${target} PRIVATE "${bridge_root}/build/libportbridge.a" nx)
+endfunction()

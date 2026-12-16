@@ -1,0 +1,134 @@
+"""High-level development commands usable from either the CLI or Codex."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import time
+from .protocol import PROJECT, sha, validate_path
+from .power import prevent_pc_sleep
+from .toolchain import BUILD, LOCAL, kit_path
+from .transport import KEY, REPORTS, command, mtp, read_remote, run_test, state, lock
+
+
+def doctor():
+    result = {"connection": mtp("detect") if os.name == "nt" else "Windows MTP required",
+              "paired_locally": KEY.is_file(), "build": {}, "powershell": shutil.which("pwsh") or shutil.which("powershell")}
+    try:
+        sdk = kit_path()
+        result["sdk"] = str(sdk)
+        result["compiler"] = subprocess.check_output(
+            [str(sdk / "devkitA64/bin/aarch64-none-elf-gcc"), "--version"], text=True).splitlines()[0]
+    except (OSError, ValueError, subprocess.CalledProcessError) as err:
+        result["sdk_error"] = str(err)
+    for name in ("probe.nro", "NX-PortBridge.nro", "exefs.nsp", "libportbridge.a"):
+        path = BUILD / name
+        if path.exists():
+            result["build"][name] = sha(path)
+    if result["connection"] == "bridge":
+        result["switch"] = state()
+    return result
+
+
+def probe(wait=60):
+    response = run_test("selftest", BUILD / "probe.nro", 15, [(2, 6, 1)], wait)
+    if not wait:
+        return response
+    folder = Path(response["directory"])
+    results = (folder / "metrics.tsv").read_text().splitlines() if (folder / "metrics.tsv").exists() else []
+    values = {row.split("\t")[1]: row.split("\t")[2] for row in results if row.count("\t") == 2}
+    response["metrics"] = values
+    response["passed"] = (response["phase"] == "0" and response["sleep_rc"] == 0 and
+                          values.get("buttons_seen") == "1" and values.get("iterations") == "240" and
+                          values.get("sleep_result") == "0" and state()["launcher"])
+    return response
+
+
+def files(project, remote=""):
+    data, _ = command("list", project, remote)
+    return data.decode("utf-8", errors="replace").splitlines()
+
+
+def pull(project, remote):
+    if not PROJECT.fullmatch(project):
+        raise ValueError("Invalid project")
+    validate_path(remote)
+    target = REPORTS / "downloads" / project / remote
+    if not target.resolve().is_relative_to((REPORTS / "downloads").resolve()):
+        raise ValueError("Invalid download path")
+    data = read_remote(project, remote)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
+    return {"file": str(target), "size": len(data), "sha256": sha(target)}
+
+
+def push(project, source, remote=None, verify=False):
+    source = Path(source).resolve(strict=True)
+    if source.is_relative_to(LOCAL.resolve()) or source.name.lower() in ("pair.bin", "prod.keys", "title.keys"):
+        raise ValueError("Pairing and system files are not project assets")
+    name = validate_path(remote or source.name)
+    digest = sha(source)
+    result = command("put", project, name, source)
+    if verify:
+        import hashlib
+        check = hashlib.sha256()
+        offset = 0
+        while True:
+            data, length = command("get", project, "data/" + name, arg=offset)
+            check.update(data)
+            offset += len(data)
+            if offset >= length:
+                break
+            if not data:
+                raise ValueError("Short read")
+        if check.hexdigest() != digest:
+            raise ValueError("Readback mismatch")
+    return {"project": project, "path": "data/" + name, "sha256": digest,
+            "transaction": result["ack"], "readback": verify}
+
+
+def batch(project, folder, prefix="", verify=False):
+    """Upload a selected asset tree. No remote deletion or implicit mirroring."""
+    root = Path(folder).resolve(strict=True)
+    if not root.is_dir():
+        raise ValueError("Expected an asset folder")
+    paths = []
+    for p in sorted(root.rglob("*")):
+        if p.is_symlink() or not p.resolve().is_relative_to(root):
+            raise ValueError("Links are not accepted")
+        if p.is_file():
+            rel = p.relative_to(root).as_posix()
+            remote = validate_path(f"{prefix}/{rel}" if prefix else rel)
+            paths.append((p, remote))
+    return [push(project, p, name, verify) for p, name in paths]
+
+
+def watch():
+    """Power request lives only as long as this process. No changes to the power plan."""
+    LOCAL.mkdir(exist_ok=True)
+    stop = LOCAL / "stop-watch"
+    stop.unlink(missing_ok=True)
+    print("NX-PortBridge | PC awake | Ctrl+C or 'watch-stop' to release", flush=True)
+    with prevent_pc_sleep():
+        previous = None
+        while not stop.exists():
+            try:
+                with lock(wait=False):
+                    link = mtp("detect")
+                    if link == "bridge":
+                        current = state()
+                        link = (link, current["launcher"], current["phase"], current["run"], current["sleep_rc"])
+            except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
+                link = str(exc)
+            if link != previous:
+                print(time.strftime("%H:%M:%S"), link, flush=True)
+                previous = link
+            for _ in range(50):
+                if stop.exists():
+                    break
+                time.sleep(.2)
+
+
+def stop_watch():
+    LOCAL.mkdir(exist_ok=True)
+    (LOCAL / "stop-watch").touch()
+    return {"watch": "stop requested"}

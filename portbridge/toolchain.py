@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
+import hashlib
 import subprocess
 import tempfile
 import zipfile
@@ -46,6 +48,29 @@ def sources(stage):
             shutil.copyfile(f, stage / f.name)
 
 
+def check_sysmodule(path):
+    raw = Path(path).read_bytes()
+    if raw[:4] != b"PFS0" or len(raw) < 64:
+        raise ValueError("Invalid sysmodule container")
+    count, strings = struct.unpack_from("<II", raw, 4)
+    if count != 2 or not 1 <= strings <= 512:
+        raise ValueError("Expected main and main.npdm")
+    entries = {}
+    for i in range(count):
+        offset, length, name = struct.unpack_from("<QQI", raw, 16 + i * 24)
+        begin = 64 + strings + offset
+        if name >= strings or begin + length > len(raw):
+            raise ValueError("Truncated sysmodule")
+        filename = raw[64+name:64+strings].split(b"\x00")[0]
+        entries[filename] = raw[begin:begin+length]
+    meta = entries.get(b"main.npdm", b"")
+    if (entries.get(b"main", b"")[:4] != b"NSO0" or meta[:4] != b"META" or
+            not all(item in meta for item in (b"usb:ds", b"vi:m", b"idle:sys", b"fsp-srv",
+                                             struct.pack("<Q", 0x4200000050425247)))):
+        raise ValueError("Invalid NSO or module metadata")
+    return {"size": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+
+
 def build():
     sdk = kit_path()
     env = dict(os.environ, DEVKITPRO=sdk.as_posix())
@@ -76,7 +101,7 @@ def build():
                        if s.stem not in ("main", "nxlink", "USBSerialInterface")) + ["source/usb.c"]
         with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
             list(pool.map(compile_one, [*units, "bridge.cpp", "launcher.c", "probe.c", "portbridge.c"]))
-        run(str(prefix) + "ar", "rcs", "libportbridge.a", "portbridge.o")
+        run(str(prefix) + "ar", "rcsD", "libportbridge.a", "portbridge.o")
         (stage / "exefs").mkdir()
         run(str(prefix) + "g++", *flags, "-specs=" + (sdk / "libnx/switch.specs").as_posix(),
             "bridge.o", *(Path(s).stem + ".o" for s in units), "-L" + str(sdk / "libnx/lib"),
@@ -85,8 +110,7 @@ def build():
         run(sdk / "tools/bin/npdmtool", "service.json", "exefs/main.npdm")
         run(sdk / "tools/bin/elf2nso", "service.elf", "exefs/main")
         run(sdk / "tools/bin/build_pfs0", "exefs", "exefs.nsp")
-        if (stage / "exefs.nsp").read_bytes()[:4] != b"PFS0":
-            raise ValueError("Invalid sysmodule")
+        check_sysmodule(stage / "exefs.nsp")
         for name, title, obj in [
             ("NX-PortBridge", "NX-PortBridge", ["launcher.o"]),
             ("probe", "PortBridge USB Test", ["probe.o", "-Wl,--wrap=main", "libportbridge.a"])
@@ -101,5 +125,6 @@ def build():
                   "libportbridge.a", "portbridge.h", "exefs.nsp", "service.elf"]:
             shutil.copyfile(stage / f, BUILD / f)
     result = {n: inspect_nro(BUILD / n) for n in ("NX-PortBridge.nro", "probe.nro")}
+    result["exefs.nsp"] = check_sysmodule(BUILD / "exefs.nsp")
     (BUILD / "identity.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     return result

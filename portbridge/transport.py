@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import time
 from .protocol import CHUNK, ID, check_chunk, inspect_nro, make_job, plan, sha, unpack_state
-from .toolchain import ROOT, BUILD, LOCAL
+from .toolchain import ROOT, BUILD, LOCAL, check_sysmodule
 
 KEY = LOCAL / "pair.bin"
 REPORTS = ROOT / "reports"
@@ -22,7 +22,8 @@ def mtp(action, path=None):
     if path:
         cmd.extend(["-Path", str(Path(path).resolve())])
     done = subprocess.run(cmd, capture_output=True, timeout=220 if action in ("install", "send") else 48,
-                          encoding="utf-8", errors="replace", env=dict(os.environ, NO_COLOR="1"))
+                          encoding="utf-8", errors="replace", env=dict(os.environ, NO_COLOR="1"),
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if done.returncode:
         raise RuntimeError(done.stderr.strip()[-900:] or "USB transport error")
     return done.stdout.strip()
@@ -46,6 +47,7 @@ def stage(folder):
     title.mkdir(parents=True, exist_ok=True)
     app.mkdir(parents=True, exist_ok=True)
     inspect_nro(BUILD / "NX-PortBridge.nro")
+    check_sysmodule(BUILD / "exefs.nsp")
     pair()
     shutil.copyfile(BUILD / "exefs.nsp", title / "exefs.nsp")
     shutil.copyfile(BUILD / "NX-PortBridge.nro", app / "NX-PortBridge.nro")
@@ -69,13 +71,13 @@ def diagnostics():
 
 
 @contextlib.contextmanager
-def lock():
+def lock(wait=True):
     LOCAL.mkdir(exist_ok=True)
     with (LOCAL / "usb.lock").open("a+b") as f:
         f.seek(0)
         if os.name == "nt":
             import msvcrt
-            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            msvcrt.locking(f.fileno(), msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK, 1)
         else:
             import fcntl
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -161,6 +163,15 @@ def run_test(project, source, seconds=0, events=(), wait=0):
         if info["run"] != tx:
             raise RuntimeError(f"Run changed. Recover {tx} with collect.")
         if info["phase"] not in ("queued", "running", "idle"):
+            # The test publishes its exit just before hbloader starts the launcher.
+            # Wait for the next ready signal before offering a second job.
+            if not info["launcher"] and info["phase"] not in ("interrupted", "launch_error"):
+                until = min(deadline, time.monotonic() + 12)
+                while time.monotonic() < until and not info["launcher"]:
+                    time.sleep(0.5)
+                    info = state()
+                    if info["run"] != tx:
+                        raise RuntimeError(f"Run changed. Recover {tx} with collect.")
             result = collect(project, tx, live=True)
             result.update(phase=info["phase"], launcher=info["launcher"], sleep_rc=info["sleep_rc"])
             (dest / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
