@@ -11,6 +11,8 @@ int nxlink = 0;
 static Service idle;
 static Result idle_result = 1;
 static bool screen_off, received, mounted;
+static Result panel_rc;
+static u64 last_light_check;
 static u64 last_idle;
 static u8 key[32], nonce[16], block[32768];
 static char ack[33]="-", project[32]="-", run_id[33]="-", outcome[48]="ready";
@@ -49,28 +51,39 @@ void __appExit(void) {
 }
 
 static void keep_awake() {
-    if (serviceIsActive(&idle) && (!last_idle || stamp()-last_idle>=15000)) {
+    if (serviceIsActive(&idle) && (!last_idle || stamp()-last_idle>=10000)) {
         idle_result=serviceDispatch(&idle,5);
         last_idle=stamp();
     }
 }
 static Result display(bool off) {
-    if (off==screen_off) return 0;
-    Result rc=viInitialize(ViServiceType_Manager);
-    if (R_FAILED(rc)) return rc;
-    ViDisplay d={};
-    rc=viOpenDisplay("Internal",&d);
+    // Keep scan-out running. Powering down the VI display can stall a foreground
+    // framebuffer and leave the OLED dark even after VI acknowledges "on".
+    Result rc=lblInitialize();
+    if (R_FAILED(rc)) return panel_rc=rc;
+    rc=off ? lblSwitchBacklightOff(0) : lblSwitchBacklightOn(0);
+    LblBacklightSwitchStatus actual=LblBacklightSwitchStatus_Enabling;
     if (R_SUCCEEDED(rc)) {
-        rc=viSetDisplayPowerState(&d,off ? ViPowerState_Off : ViPowerState_On);
-        viCloseDisplay(&d);
+        for (int i=0;i<10;i++) {
+            svcSleepThread(20000000LL);
+            rc=lblGetBacklightSwitchStatus(&actual);
+            if (R_FAILED(rc) || actual==(off ? LblBacklightSwitchStatus_Disabled :
+                                              LblBacklightSwitchStatus_Enabled)) break;
+        }
+        if (R_SUCCEEDED(rc) && actual!=(off ? LblBacklightSwitchStatus_Disabled :
+                                              LblBacklightSwitchStatus_Enabled))
+            rc=MAKERESULT(Module_Libnx,LibnxError_BadInput);
     }
-    viExit();
+    if (R_FAILED(rc) && off) lblSwitchBacklightOn(0);
+    lblExit();
     if (R_SUCCEEDED(rc)) screen_off=off;
-    return rc;
+    if (screen_off) put_text(ROOT "panel.off","1");
+    else unlink(ROOT "panel.off");
+    return panel_rc=rc;
 }
 static void notice(const char *text) {
     char msg[110];
-    snprintf(msg,sizeof msg,"%s | idle %08x | panel %s",text,idle_result,screen_off?"off":"on");
+    snprintf(msg,sizeof msg,"%s | idle %08x | panel %s %08x",text,idle_result,screen_off?"off":"on",panel_rc);
     put_text(ROOT "service.txt",msg);
 }
 static void hex(char *dest,const u8 *src,size_t n) {
@@ -300,10 +313,10 @@ void bridge_refresh(const char *path) {
     snprintf(buf,sizeof buf-32,
         "{\"version\":\"" PB_VERSION "\",\"nonce\":\"%s\",\"ack\":\"%s\",\"result\":\"%s\","
         "\"launcher\":%s,\"run\":\"%s\",\"project\":\"%s\",\"phase\":\"%s\",\"sleep_rc\":%u,"
-        "\"panel\":\"%s\",\"uptime_ms\":%llu,\"size\":%llu,\"chunk\":%u,\"sha256\":\"%s\","
+        "\"panel\":\"%s\",\"panel_rc\":%u,\"panel_driver\":\"lbl\",\"uptime_ms\":%llu,\"size\":%llu,\"chunk\":%u,\"sha256\":\"%s\","
         "\"free\":%llu,\"hos\":\"%u.%u.%u\"}",
         token,ack,outcome,launcher_ready()?"true":"false",run_id,project,state,idle_result,
-        screen_off?"off":"on",(unsigned long long)stamp(),(unsigned long long)file_len,chunk_len,digest,
+        panel_rc?"unknown":(screen_off?"off":"on"),panel_rc,(unsigned long long)stamp(),(unsigned long long)file_len,chunk_len,digest,
         (unsigned long long)space.f_bavail*space.f_bsize,HOSVER_MAJOR(hosversionGet()),
         HOSVER_MINOR(hosversionGet()),HOSVER_MICRO(hosversionGet()));
     hmacSha256CalculateMac(buf+992,key,32,buf,992);
@@ -318,6 +331,21 @@ bool bridge_poll() {
         if (R_SUCCEEDED(usbDsGetState(&usb_state)) && usb_state==UsbState_Detached) {
             display(false);
             notice("USB disconnected");
+        } else if (stamp()-last_light_check>=1500) {
+            last_light_check=stamp();
+            // HOME, a manual wake or the launcher's emergency on command can
+            // independently restore the display. Never force it back off.
+            if (R_SUCCEEDED(lblInitialize())) {
+                LblBacklightSwitchStatus status;
+                if (R_SUCCEEDED(lblGetBacklightSwitchStatus(&status)) &&
+                    status==LblBacklightSwitchStatus_Enabled) {
+                    screen_off=false;
+                    panel_rc=0;
+                    unlink(ROOT "panel.off");
+                    notice("Display restored");
+                }
+                lblExit();
+            }
         }
     }
     if (!access(ROOT "stop",F_OK)) {
@@ -325,9 +353,9 @@ bool bridge_poll() {
         return false;
     }
     char mode[16];
-    if (read_text(ROOT "display",mode,sizeof mode)) {
-        unlink(ROOT "display");
-        Result rc=display(!strcmp(mode,"toggle") ? !screen_off : false);
+    if (read_text(ROOT "light",mode,sizeof mode)) {
+        unlink(ROOT "light");
+        Result rc=display(!strcmp(mode,"off"));
         notice(R_FAILED(rc)?"Panel command failed":"USB online");
     }
     return true;
@@ -340,6 +368,8 @@ int main() {
     mkdir(BOX,0777);
     mkdir(WORK,0777);
     unlink(BOX "incoming.bin");
+    unlink(ROOT "light");
+    if (!access(ROOT "panel.off",F_OK)) display(false);
     unlink(ROOT "stop");
     unlink(ROOT "close");
     unlink(ROOT "queued");
@@ -375,7 +405,7 @@ int main() {
     server.addStorage(&storage);
     notice("USB online");
     server.run();
-    display(false);
+    if (screen_off || R_FAILED(panel_rc)) display(false);
     notice("Stopped");
     usbExit();
     return 0;

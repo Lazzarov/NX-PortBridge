@@ -18,25 +18,69 @@ static Result start_service(void) {
     return rc;
 }
 
-int main(void) {
-    consoleInit(NULL);
-    padConfigureInput(1, HidNpadStyleSet_NpadStandard);
-    PadState pad;
-    padInitializeDefault(&pad);
-    bool previous = false;
-    appletIsAutoSleepDisabled(&previous);
-    Result sleep_rc = appletSetAutoSleepDisabled(true);
-    unlink(ROOT "close");
-    Result service_rc = start_service();
-    bool can_launch = envHasNextLoad() && appletGetAppletType() == AppletType_Application;
+static void restore_screen(void) {
+    // A, B and HOME must work even when the host is gone or USB is busy.
+    unlink(ROOT "light");
+    if (R_SUCCEEDED(lblInitialize())) {
+        lblSwitchBacklightOn(0);
+        lblExit();
+    }
+    unlink(ROOT "panel.off");
+    put_text(ROOT "light", "on");
+}
+
+static void focus_changed(AppletHookType type, void *arg) {
+    if (type == AppletHookType_OnResume || type == AppletHookType_OnFocusState) {
+        if (!access(ROOT "panel.off",F_OK) || !access(ROOT "light",F_OK)) restore_screen();
+        if (appletGetFocusState() == AppletFocusState_InFocus) appletSetAutoSleepDisabled(true);
+    }
+}
+
+static void draw_header(Result service_rc, Result sleep_rc, bool can_launch) {
     printf("\x1b[2J\x1b[2;4H\x1b[36;1mNX-PortBridge   " PB_LAUNCHER_VERSION
            "\x1b[0m   by " PB_AUTHOR "\n\n");
     printf("   USB service     %08x\n   Auto-sleep      %08x\n   Test launcher   %s\n\n",
            service_rc, sleep_rc, can_launch ? "Application" : "Needs Application Mode + chainload");
-    printf("   X  Toggle built-in display       +  Stop USB and exit\n");
+    printf("   X  Toggle OLED / LCD             +  Stop USB and exit\n");
     printf("   B  Close launcher, keep USB      A  Turn display on\n");
     printf("\n   USB remains available while a test runs. Keep power connected.\n");
     if (R_FAILED(service_rc)) printf("\n   Check Atmosphere contents and the module status.\n");
+}
+
+static void finish_upgrade(void) {
+    if (access(ROOT "restart-service", F_OK)) return;
+    unlink(ROOT "restart-service");
+    if (!put_text(ROOT "stop", "1")) return;
+    char msg[120];
+    for (int i=0; i<100; ++i) {
+        svcSleepThread(100000000LL);
+        if (read_text(ROOT "service.txt",msg,sizeof msg) && !strncmp(msg,"Stopped",7)) {
+            svcSleepThread(700000000LL);
+            return;
+        }
+    }
+    // Avoid a delayed stop if the old service has already gone away.
+    unlink(ROOT "stop");
+}
+
+int main(void) {
+    consoleInit(NULL);
+    padConfigureInput(8, HidNpadStyleSet_NpadStandard);
+    PadState pad;
+    padInitializeAny(&pad);
+    bool previous = false;
+    appletIsAutoSleepDisabled(&previous);
+    Result sleep_rc = appletSetAutoSleepDisabled(true);
+    unlink(ROOT "close");
+    finish_upgrade();
+    Result service_rc = start_service();
+    bool can_launch = envHasNextLoad() && appletGetAppletType() == AppletType_Application;
+    AppletHookCookie hook;
+    appletHook(&hook,focus_changed,NULL);
+    if (appletGetAppletType() == AppletType_Application)
+        appletSetFocusHandlingMode(AppletFocusHandlingMode_SuspendHomeSleepNotify);
+    bool dark = !access(ROOT "panel.off", F_OK), launching = false;
+    if (!dark) draw_header(service_rc,sleep_rc,can_launch);
     consoleUpdate(NULL);
     u64 last = 0, pid = 0;
     svcGetProcessId(&pid,CUR_PROCESS_HANDLE);
@@ -58,12 +102,24 @@ int main(void) {
     while (appletMainLoop()) {
         padUpdate(&pad);
         u64 down = padGetButtonsDown(&pad);
-        if (down & HidNpadButton_Plus) { put_text(ROOT "stop", "1"); break; }
-        if (down & HidNpadButton_B) { put_text(ROOT "display", "on"); break; }
-        if (down & HidNpadButton_X) put_text(ROOT "display", "toggle");
-        if (down & HidNpadButton_A) put_text(ROOT "display", "on");
+        if (down & HidNpadButton_Plus) { restore_screen(); put_text(ROOT "stop", "1"); break; }
+        if (down & HidNpadButton_B) { restore_screen(); break; }
+        if (down & HidNpadButton_A) restore_screen();
+        else if (down & HidNpadButton_X) {
+            if (dark || !access(ROOT "panel.off",F_OK) || !access(ROOT "light",F_OK))
+                restore_screen();
+            else published(ROOT "light.tmp", ROOT "light", "off");
+        }
         if (!access(ROOT "close", F_OK)) { unlink(ROOT "close"); break; }
-        if (stamp() - last >= 1000) {
+        bool next_dark = !access(ROOT "panel.off", F_OK);
+        if (dark != next_dark) {
+            dark = next_dark;
+            if (dark) consoleClear();
+            else draw_header(service_rc,sleep_rc,can_launch);
+            consoleUpdate(NULL);
+            last = 0;
+        }
+        if (!dark && stamp() - last >= 1000) {
             last = stamp();
             char status[120] = "Waiting for USB service";
             read_text(ROOT "service.txt", status, sizeof status);
@@ -80,16 +136,18 @@ int main(void) {
                 char owner[32];
                 snprintf(owner,sizeof owner,"%llu",(unsigned long long)pid);
                 put_text(ROOT "owner",owner);
-                if (R_SUCCEEDED(envSetNextLoad(path,args))) break;
+                if (R_SUCCEEDED(envSetNextLoad(path,args))) { launching = true; break; }
                 unlink(ROOT "running");
                 snprintf(path,sizeof path,WORK "%s/runs/%s/exit.txt",project,id);
                 put_text(path,"launch_error");
             }
         }
-        consoleUpdate(NULL);
+        if (!dark) consoleUpdate(NULL);
         svcSleepThread(30000000LL);
     }
     unlink(ROOT "ready");
+    appletUnhook(&hook);
+    if (!launching && !access(ROOT "panel.off",F_OK)) restore_screen();
     if (R_SUCCEEDED(sleep_rc)) appletSetAutoSleepDisabled(previous);
     consoleExit(NULL);
     return 0;

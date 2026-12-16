@@ -19,7 +19,7 @@
     "set:sys",
     "usb:ds",
     "idle:sys",
-    "vi:m",
+    "lbl",
     "pm:shell"
   ],
   "service_host": [],

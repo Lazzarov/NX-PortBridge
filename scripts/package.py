@@ -19,12 +19,15 @@ def main():
     target = dist/f"NX-PortBridge-{VERSION}.zip"
     check_sysmodule(BUILD/"exefs.nsp")
     check_launcher(BUILD/"NX-PortBridge.nro")
-    for nro in ("NX-PortBridge.nro","probe.nro"):
+    for nro in ("NX-PortBridge.nro","probe.nro","update-device.nro"):
         inspect_nro(BUILD/nro)
+    updater = (BUILD/"update-device.nro").read_bytes()
+    if any((BUILD/name).read_bytes() not in updater for name in ("NX-PortBridge.nro","exefs.nsp")):
+        raise ValueError("Updater contains a different launcher or service")
     members = ["README.md","Start-PortBridge.cmd","requirements.txt","server.py","nxbridge.py","AGENTS.md","HANDOFF.md",
                "assets/icon.jpg","scripts/mtp.ps1","scripts/setup.ps1","scripts/package.py",
                "build/NX-PortBridge.nro","build/exefs.nsp","build/identity.json","build/probe.nro",
-               "build/portbridge.h","build/libportbridge.a"]
+               "build/portbridge.h","build/libportbridge.a","build/update-device.nro"]
     for folder, pattern in (("portbridge","*.py"),("device","*"),("docs","**/*"),("examples","*"),("tests","*.py")):
         members.extend(p.relative_to(ROOT).as_posix() for p in (ROOT/folder).glob(pattern)
                        if p.is_file() and p.suffix in {".py",".c",".cpp",".h",".json",".cmake",".md",".txt",".patch"})

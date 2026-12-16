@@ -7,7 +7,7 @@ import time
 from . import VERSION, DEVICE_VERSION
 from .protocol import PROJECT, sha, validate_path
 from .power import guard_status, prevent_pc_sleep
-from .toolchain import BUILD, LOCAL, kit_path
+from .toolchain import BUILD, LOCAL, check_launcher, kit_path
 from .transport import KEY, REPORTS, command, mtp, read_remote, run_test, state, lock
 
 
@@ -30,6 +30,53 @@ def doctor():
         with lock():
             result["switch"] = state()
     return result
+
+
+def update_device():
+    """Migrate only recognized PortBridge releases, then verify the device readback."""
+    launcher = BUILD / "NX-PortBridge.nro"
+    updater = BUILD / "update-device.nro"
+    metadata = check_launcher(launcher)
+    digest = sha(launcher)
+    service = BUILD / "exefs.nsp"
+    service_digest = sha(service)
+    binary = updater.read_bytes()
+    if launcher.read_bytes() not in binary or service.read_bytes() not in binary:
+        raise ValueError("Updater mismatch. Use files from the same release.")
+    with lock():
+        current = state()
+    if not current["launcher"] or current["phase"] in ("running", "queued"):
+        raise RuntimeError("Wait for the foreground launcher to be ready and idle.")
+    if current["free"] < 8 * 1024**2:
+        raise RuntimeError("At least 8 MiB of free SD space required.")
+    pending = run_test("launcher_update", updater)
+    run = pending["run"]
+    # An intentional module restart temporarily removes the WPD device.
+    deadline = time.monotonic() + 85
+    while time.monotonic() < deadline:
+        time.sleep(2)
+        try:
+            with lock():
+                info = state()
+        except (RuntimeError, ValueError, OSError, subprocess.SubprocessError):
+            continue
+        if info["run"] != run:
+            raise RuntimeError(f"Run changed. Recover update {run} with collect.")
+        if info["phase"] not in ("queued", "running", "idle") and info["launcher"]:
+            break
+    else:
+        raise RuntimeError(f"Reconnect and check update {run} with status and collect.")
+    from .transport import collect
+    result = collect("launcher_update", run)
+    result.update(phase=info["phase"], launcher=info["launcher"], service_version=info["version"])
+    folder = Path(result["directory"])
+    log = folder / "stdout.log"
+    lines = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    if (result["phase"] != "0" or info["version"] != DEVICE_VERSION or
+            f"Verified launcher SHA-256 {digest}" not in lines or
+            f"Verified service SHA-256 {service_digest}" not in lines):
+        raise RuntimeError(f"Device update unconfirmed. Inspect report {run} before retrying.")
+    return {**result, **metadata, "verified_launcher_sha256": digest, "verified_service_sha256": service_digest}
 
 
 def probe(wait=60):

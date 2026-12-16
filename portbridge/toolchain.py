@@ -65,7 +65,7 @@ def check_sysmodule(path):
         entries[filename] = raw[begin:begin+length]
     meta = entries.get(b"main.npdm", b"")
     if (entries.get(b"main", b"")[:4] != b"NSO0" or meta[:4] != b"META" or
-            not all(item in meta for item in (b"usb:ds", b"vi:m", b"idle:sys", b"fsp-srv",
+            not all(item in meta for item in (b"usb:ds", b"lbl", b"idle:sys", b"fsp-srv",
                                              struct.pack("<Q", 0x4200000050425247)))):
         raise ValueError("Invalid NSO or module metadata")
     return {"size": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
@@ -137,19 +137,31 @@ def build():
         check_sysmodule(stage / "exefs.nsp")
         for name, title, obj in [
             ("NX-PortBridge", "NX-PortBridge", ["launcher.o"]),
-            ("probe", "PortBridge USB Test", ["probe.o", "-Wl,--wrap=main", "libportbridge.a"])
+            ("probe", "PortBridge USB Test", ["probe.o", "-Wl,--wrap=main", "libportbridge.a"]),
+            ("update-device", "PortBridge Device Update", ["update.o", "-Wl,--wrap=main", "libportbridge.a"])
         ]:
+            if name == "update-device":
+                check_launcher(stage / "NX-PortBridge.nro")
+                # Only embed our own two fixed release files. No SD-provided paths or payloads.
+                with (stage / "launcher_image.h").open("w", encoding="ascii") as header:
+                    for key, file in (("launcher", "NX-PortBridge.nro"), ("service", "exefs.nsp")):
+                        data = (stage / file).read_bytes()
+                        header.write(f'#define {key.upper()}_SHA "{hashlib.sha256(data).hexdigest()}"\n')
+                        header.write(f"static const unsigned char {key}_image[] = {{\n")
+                        for start in range(0, len(data), 32):
+                            header.write(",".join(map(str, data[start:start+32])) + ",\n")
+                        header.write("};\n")
+                compile_one("update.c")
             run(str(prefix) + "g++", *flags, "-specs=" + (sdk / "libnx/switch.specs").as_posix(),
                 *obj, "-L" + str(sdk / "libnx/lib"), "-lnx", "-o", name + ".elf")
             run(sdk / "tools/bin/nacptool", "--create", title, AUTHOR, VERSION, name + ".nacp")
             run(sdk / "tools/bin/elf2nro", name + ".elf", name + ".nro", "--nacp=" + name + ".nacp",
                 "--icon=icon.jpg")
             inspect_nro(stage / (name + ".nro"))
-        check_launcher(stage / "NX-PortBridge.nro")
-        for f in ["NX-PortBridge.nro", "probe.nro", "NX-PortBridge.elf", "probe.elf",
+        for f in ["NX-PortBridge.nro", "probe.nro", "update-device.nro", "NX-PortBridge.elf", "probe.elf",
                   "libportbridge.a", "portbridge.h", "exefs.nsp", "service.elf"]:
             shutil.copyfile(stage / f, BUILD / f)
-    result = {n: inspect_nro(BUILD / n) for n in ("NX-PortBridge.nro", "probe.nro")}
+    result = {n: inspect_nro(BUILD / n) for n in ("NX-PortBridge.nro", "probe.nro", "update-device.nro")}
     result["NX-PortBridge.nro"].update(check_launcher(BUILD / "NX-PortBridge.nro"))
     result["exefs.nsp"] = check_sysmodule(BUILD / "exefs.nsp")
     (BUILD / "identity.json").write_text(json.dumps(result, indent=2), encoding="utf-8")

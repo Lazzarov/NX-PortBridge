@@ -92,6 +92,8 @@ def state():
 def command(op, project="default", path="", source=None, arg=0, tx=None):
     with lock(), tempfile.TemporaryDirectory(prefix="pb-send-") as t:
         before = state()
+        if op == "screen" and arg and before.get("version") == "0.1.0":
+            raise RuntimeError("Update NX-PortBridge first. Legacy screen-off can leave the display black.")
         if op == "run" and not before["launcher"]:
             raise RuntimeError("USB active, foreground launcher unavailable. Open NX-PortBridge in Application Mode.")
         key = KEY.read_bytes()
