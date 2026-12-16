@@ -43,9 +43,11 @@ def report(run, tail_bytes=4096):
     return info
 
 
-def frame_png(run):
+def frame_png(run, snapshot=None):
     """Losslessly package the SDK's P6 RGB pixels for MCP clients that accept PNG."""
-    with artifact(run, "frame.ppm").open("rb") as stream:
+    if snapshot is not None and not ID.fullmatch(snapshot):
+        raise ValueError("Invalid snapshot ID")
+    with artifact(run, (snapshot or "frame") + ".ppm").open("rb") as stream:
         if stream.readline(4) != b"P6\n":
             raise ValueError("Expected a PortBridge RGB frame")
         match = re.fullmatch(rb"([0-9]{1,4}) ([0-9]{1,4})\n", stream.readline(16))

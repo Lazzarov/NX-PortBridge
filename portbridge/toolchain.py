@@ -124,7 +124,7 @@ def build():
         units = sorted(s.relative_to(stage).as_posix() for s in (stage / "source").glob("*.cpp")
                        if s.stem not in ("main", "nxlink", "USBSerialInterface")) + ["source/usb.c"]
         with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-            list(pool.map(compile_one, [*units, "bridge.cpp", "launcher.c", "probe.c", "portbridge.c"]))
+            list(pool.map(compile_one, [*units, "bridge.cpp", "launcher.c", "probe.c", "controls.c", "portbridge.c"]))
         run(str(prefix) + "ar", "rcsD", "libportbridge.a", "portbridge.o")
         (stage / "exefs").mkdir()
         run(str(prefix) + "g++", *flags, "-specs=" + (sdk / "libnx/switch.specs").as_posix(),
@@ -138,6 +138,7 @@ def build():
         for name, title, obj in [
             ("NX-PortBridge", "NX-PortBridge", ["launcher.o"]),
             ("probe", "PortBridge USB Test", ["probe.o", "-Wl,--wrap=main", "libportbridge.a"]),
+            ("controls", "PortBridge Input Test", ["controls.o", "-Wl,--wrap=main", "libportbridge.a"]),
             ("update-device", "PortBridge Device Update", ["update.o", "-Wl,--wrap=main", "libportbridge.a"])
         ]:
             if name == "update-device":
@@ -158,10 +159,10 @@ def build():
             run(sdk / "tools/bin/elf2nro", name + ".elf", name + ".nro", "--nacp=" + name + ".nacp",
                 "--icon=icon.jpg")
             inspect_nro(stage / (name + ".nro"))
-        for f in ["NX-PortBridge.nro", "probe.nro", "update-device.nro", "NX-PortBridge.elf", "probe.elf",
+        for f in ["NX-PortBridge.nro", "probe.nro", "controls.nro", "update-device.nro", "NX-PortBridge.elf", "probe.elf",
                   "libportbridge.a", "portbridge.h", "exefs.nsp", "service.elf"]:
             shutil.copyfile(stage / f, BUILD / f)
-    result = {n: inspect_nro(BUILD / n) for n in ("NX-PortBridge.nro", "probe.nro", "update-device.nro")}
+    result = {n: inspect_nro(BUILD / n) for n in ("NX-PortBridge.nro", "probe.nro", "controls.nro", "update-device.nro")}
     result["NX-PortBridge.nro"].update(check_launcher(BUILD / "NX-PortBridge.nro"))
     result["exefs.nsp"] = check_sysmodule(BUILD / "exefs.nsp")
     (BUILD / "identity.json").write_text(json.dumps(result, indent=2), encoding="utf-8")

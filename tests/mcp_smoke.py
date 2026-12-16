@@ -38,7 +38,8 @@ async def check(kind, cwd):
             guide = await session.call_tool("switch_guide", {})
             assert not guide.isError and guide.content[0].text == clients.guide()
             assert {"switch_status", "switch_screen", "switch_collect", "switch_frame",
-                    "switch_report", "switch_selftest", "switch_run", "switch_guide", "switch_pc_guard"} <= tools
+                    "switch_report", "switch_selftest", "switch_run", "switch_guide",
+                    "switch_step", "switch_pc_guard"} <= tools
             assert all(name in guide.content[0].text for name in tools)
             resources = await session.list_resources()
             uri = next(r.uri for r in resources.resources if str(r.uri) == clients.GUIDE_URI)

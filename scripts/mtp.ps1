@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('detect','install','state','data','send','diagnostics')] [string] $Action,
+    [ValidateSet('install','diagnostics')] [string] $Action,
     [string] $Path
 )
 $ErrorActionPreference = 'Stop'
@@ -19,13 +19,6 @@ function Find-Item($Parent, [string] $Name) {
     $hits = @($Parent.GetFolder.Items() | Where-Object { $_.Name -ieq $Name })
     if ($hits.Count -gt 1) { throw "Ambiguous MTP item $Name" }
     if ($hits.Count) { return $hits[0] }
-}
-function Find-Bridge {
-    $dev = Find-Device '4000'
-    if ($dev) {
-        $items = @($dev.GetFolder.Items() | Where-Object { $_.IsFolder -and $_.Name -match '^PortBridge(\s*\(.*\))?$' })
-        if ($items.Count -eq 1) { return $items[0] }
-    }
 }
 function Get-Card {
     $device = Find-Device '201d'
@@ -80,10 +73,6 @@ function Install-Folder($Parent, [string] $Source, [string[]] $Names) {
     }
     return $checked
 }
-if ($Action -eq 'detect') {
-    if (Find-Bridge) { 'bridge' } elseif (Find-Device '201d') { 'dbi' } else { 'offline' }
-    return
-}
 if ($Action -in 'install','diagnostics') {
     $card = Get-Card
     $apps = Find-Item $card 'switch'
@@ -100,27 +89,3 @@ if ($Action -in 'install','diagnostics') {
     Install-Folder $apps (Join-Path $Path 'switch/NX-PortBridge') @('NX-PortBridge.nro','pair.bin')
     return
 }
-$bridge = Find-Bridge
-if (!$bridge) { throw 'USB service unavailable. Launch NX-PortBridge in Application Mode.' }
-if ($Action -eq 'send') {
-    $name = Split-Path $Path -Leaf
-    if ($name -cnotmatch '^[a-f0-9]{32}\.bin$' -or (Get-Item -LiteralPath $Path).Length -gt 536870912) {
-        throw 'Invalid transfer file'
-    }
-    # Keep COM objects and the source alive until the device consumes the command.
-    $bridge.GetFolder.CopyHere($Path,1556)
-    $deadline = [DateTime]::UtcNow.AddSeconds(180)
-    $tmp = Split-Path $Path -Parent
-    do {
-        Start-Sleep -Milliseconds 350
-        $probe = Join-Path $tmp ([guid]::NewGuid().ToString('N'))
-        $state = Receive-File (Find-Item $bridge 'state.bin') $probe 1024
-        $raw = [IO.File]::ReadAllBytes($state)
-        if ([Text.Encoding]::ASCII.GetString($raw,0,992).Contains($name.Substring(0,32))) {
-            Write-Output $state
-            return
-        }
-    } while ([DateTime]::UtcNow -lt $deadline)
-    throw 'No acknowledgement from USB service'
-}
-Receive-File (Find-Item $bridge "$Action.bin") $Path 1048576

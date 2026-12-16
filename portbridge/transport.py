@@ -6,6 +6,7 @@ from pathlib import Path
 import secrets
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from .protocol import CHUNK, ID, check_chunk, inspect_nro, make_job, plan, sha, unpack_state
@@ -17,13 +18,27 @@ TITLE = "4200000050425247"
 
 
 def mtp(action, path=None):
-    cmd = [shutil.which("pwsh") or "powershell.exe", "-NoProfile", "-NonInteractive", "-STA",
-           "-File", str(ROOT / "scripts/mtp.ps1"), "-Action", action]
-    if path:
-        cmd.extend(["-Path", str(Path(path).resolve())])
-    done = subprocess.run(cmd, capture_output=True, timeout=220 if action in ("install", "send") else 48,
-                          encoding="utf-8", errors="replace", env=dict(os.environ, NO_COLOR="1"),
-                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if action in ("install", "diagnostics"):
+        cmd = [shutil.which("pwsh") or "powershell.exe", "-NoProfile", "-NonInteractive", "-STA",
+               "-File", str(ROOT / "scripts/mtp.ps1"), "-Action", action, "-Path", str(Path(path).resolve())]
+    else:
+        # WPD is stdlib-only. Bypass the venv redirector so timeouts also stop
+        # the actual COM worker rather than leaving its child in a USB call.
+        cmd = [getattr(sys, "_base_executable", sys.executable), "-I", str(ROOT / "portbridge/wpd.py"), action]
+        if path:
+            cmd.append(str(Path(path).resolve()))
+    for attempt in range(2):
+        try:
+            done = subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL,
+                                  timeout={"install": 220, "send": 220, "diagnostics": 48}.get(action, 8),
+                                  cwd=ROOT, encoding="utf-8", errors="replace", env=dict(os.environ, NO_COLOR="1"),
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            break
+        except subprocess.TimeoutExpired:
+            if attempt or action not in ("detect", "state"):
+                raise
+            if action == "state":
+                (Path(path) / "state.bin").unlink(missing_ok=True)
     if done.returncode:
         raise RuntimeError(done.stderr.strip()[-900:] or "USB transport error")
     return done.stdout.strip()
@@ -161,10 +176,18 @@ def run_test(project, source, seconds=0, events=(), wait=0):
     if not wait:
         return info
     deadline = time.monotonic() + wait
+    interrupted_since = None
     while time.monotonic() < deadline:
         if info["run"] != tx:
             raise RuntimeError(f"Run changed. Recover {tx} with collect.")
-        if info["phase"] not in ("queued", "running", "idle"):
+        # A fast WPD read can land between the launcher's queue rename and
+        # publication of its owner PID. Recheck a transient interruption.
+        if info["phase"] != "interrupted":
+            interrupted_since = None
+        elif interrupted_since is None:
+            interrupted_since = time.monotonic()
+        transient = interrupted_since is not None and time.monotonic() - interrupted_since < 2
+        if not transient and info["phase"] not in ("queued", "running", "idle"):
             # The test publishes its exit just before hbloader starts the launcher.
             # Wait for the next ready signal before offering a second job.
             if not info["launcher"] and info["phase"] not in ("interrupted", "launch_error"):

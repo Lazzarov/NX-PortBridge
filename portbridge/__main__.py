@@ -30,6 +30,11 @@ def main():
     sub.add_parser("cancel").add_argument("run")
     sub.add_parser("inspect").add_argument("nro", type=Path)
     sub.add_parser("probe").add_argument("--wait", type=int, default=60)
+    p = sub.add_parser("step", help="send an optional button chord and fetch the resulting SDK frame")
+    p.add_argument("project")
+    p.add_argument("run")
+    p.add_argument("buttons", nargs="*")
+    p.add_argument("--frames", type=int, default=1)
     p = sub.add_parser("run")
     p.add_argument("project")
     p.add_argument("nro", type=Path)
@@ -81,6 +86,9 @@ def main():
     if c == "screen": return command("screen", arg=int(args.mode == "off"))
     if c == "cancel": return command("cancel", path=args.run)
     if c == "probe": return actions.probe(args.wait)
+    if c == "step":
+        from .interactive import step
+        return step(args.project, args.run, args.buttons, args.frames)
     if c == "run":
         events = json.loads(args.events.read_text(encoding="utf-8-sig")) if args.events else []
         return run_test(args.project, args.nro, args.seconds, events, args.wait)

@@ -152,6 +152,25 @@ class TestPortBridge(unittest.TestCase):
             with self.assertRaises(ValueError):
                 p.inspect_nro(self.program)
 
+    def test_legacy_panel_off_disabled_but_recovery_allowed(self):
+        self.model.snapshot["version"] = "0.1.0"
+        with self.assertRaisesRegex(RuntimeError, "Legacy screen-off"):
+            usb.command("screen", arg=1)
+        self.assertEqual(self.model.snapshot["ack"], "-")
+        self.assertEqual(usb.command("screen", arg=0)["panel"], "on")
+
+    def test_immediate_ack_may_precede_owner_publication(self):
+        run = "52"*16
+        first = dict(run=run, phase="interrupted", launcher=True, sleep_rc=0)
+        running = dict(first, phase="running", launcher=False)
+        done = dict(first, phase="0")
+        with patch.object(usb.secrets, "token_hex", return_value=run), \
+                patch.object(usb, "command", return_value=first), \
+                patch.object(usb, "state", side_effect=[running, done]), \
+                patch.object(usb, "collect", return_value={}), patch.object(usb.time, "sleep"):
+            result = usb.run_test("test", self.program, wait=30)
+            self.assertEqual(result["phase"], "0")
+
     def test_run_active_and_interrupted(self):
         run = usb.run_test("demo",self.program,10,[(0,1,1)])["run"]
         self.assertEqual(usb.state()["phase"], "running")

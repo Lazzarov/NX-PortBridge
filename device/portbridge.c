@@ -10,12 +10,32 @@ static struct { unsigned start, end; unsigned long long mask; } script[128];
 static unsigned events;
 static Thread monitor;
 static bool watching;
+static char command_path[200], snapshot[33];
+static u64 next_poll, live_mask;
+static unsigned live_left;
 
 const char *pb_run_dir(void) { return run[0] ? run : NULL; }
 const char *pb_data_dir(void) { return data[0] ? data : NULL; }
 bool pb_should_stop(void) { return atomic_load(&stopping); }
+bool pb_frame_requested(void) { return snapshot[0] && !live_left; }
+
+static void check_input(void) {
+    if (!command_path[0] || snapshot[0] || stamp()<next_poll) return;
+    next_poll=stamp()+100;
+    char text[100], id[33];
+    unsigned frames;
+    unsigned long long mask;
+    if (!read_text(command_path,text,sizeof text)) return;
+    if (sscanf(text,"%32s %u %llx",id,&frames,&mask)!=3 || !id_ok(id) || !frames || frames>600) return;
+    if (unlink(command_path)) return;
+    strcpy(snapshot,id);
+    live_mask=mask;
+    live_left=frames;
+}
 
 uint64_t pb_buttons(uint32_t frame, uint64_t physical) {
+    check_input();
+    if (live_left) { physical |= live_mask; live_left--; }
     for (unsigned i=0; i<events; i++)
         if (frame>=script[i].start && frame<script[i].end) physical |= script[i].mask;
     return physical;
@@ -32,9 +52,11 @@ void pb_metric(const char *name, double value) {
 }
 bool pb_capture_rgba(const void *rgba, unsigned w, unsigned h, unsigned pitch) {
     if (!run[0] || !rgba || !w || !h || w>1920 || h>1080 || pitch<w*4) return false;
-    char path[200];
-    snprintf(path,sizeof path,"%sframe.ppm",run);
-    FILE *f=fopen(path,"wb");
+    char path[240], tmp[240];
+    bool requested=pb_frame_requested();
+    snprintf(path,sizeof path,"%s%s.ppm",run,requested?snapshot:"frame");
+    snprintf(tmp,sizeof tmp,"%sframe.tmp",run);
+    FILE *f=fopen(tmp,"wb");
     if (!f) return false;
     bool ok=fprintf(f,"P6\n%u %u\n255\n",w,h)>0;
     unsigned char row[1920*3];
@@ -43,7 +65,11 @@ bool pb_capture_rgba(const void *rgba, unsigned w, unsigned h, unsigned pitch) {
         for (unsigned x=0;x<w;x++) memcpy(row+3*x,p+4*x,3);
         ok=fwrite(row,3,w,f)==w;
     }
-    return fclose(f)==0 && ok;
+    if (fclose(f) || !ok) { unlink(tmp); return false; }
+    if (!requested) unlink(path);
+    if (rename(tmp,path)) { unlink(tmp); return false; }
+    if (requested) snapshot[0]=0;
+    return true;
 }
 static void watchdog(void *unused) {
     while (!atomic_load(&finished)) {
@@ -63,6 +89,7 @@ int __wrap_main(int argc,char **argv) {
     snprintf(run,sizeof run,WORK "%s/runs/%s/",argv[2],argv[3]);
     snprintf(data,sizeof data,WORK "%s/data/",argv[2]);
     snprintf(stop_path,sizeof stop_path,"%sstop",run);
+    snprintf(command_path,sizeof command_path,"%spb-%s.cmd",data,argv[3]);
     bool previous=false;
     appletIsAutoSleepDisabled(&previous);
     Result rc=appletSetAutoSleepDisabled(true);

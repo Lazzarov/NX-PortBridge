@@ -8,7 +8,7 @@ from . import VERSION, DEVICE_VERSION
 from .protocol import PROJECT, sha, validate_path
 from .power import guard_status, prevent_pc_sleep
 from .toolchain import BUILD, LOCAL, check_launcher, kit_path
-from .transport import KEY, REPORTS, command, mtp, read_remote, run_test, state, lock
+from .transport import KEY, REPORTS, collect, command, mtp, read_remote, run_test, state, lock
 
 
 def doctor():
@@ -66,7 +66,6 @@ def update_device():
             break
     else:
         raise RuntimeError(f"Reconnect and check update {run} with status and collect.")
-    from .transport import collect
     result = collect("launcher_update", run)
     result.update(phase=info["phase"], launcher=info["launcher"], service_version=info["version"])
     folder = Path(result["directory"])

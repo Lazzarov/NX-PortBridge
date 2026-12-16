@@ -69,6 +69,12 @@ python $bridge collect demo $job.run
 python $bridge report $job.run
 ~~~
 
+### Проверка управления по изображению
+
+Для порта с поддержкой интерактивного ввода дождись фазы running. Вызови <code>switch_step(project, run, [], 1)</code> для свежего кадра. Затем вызови <code>switch_step(project, run, ["RIGHT"], 3)</code> и сравни положение курсора. Для подтверждения используй <code>switch_step(project, run, ["A"], 2)</code>. Возвращается PNG последнего кадра нажатия. Игра продолжает работать между командами. Для проверки более позднего результата запроси ещё один кадр без кнопок.
+
+В игровом цикле вызови <code>pb_buttons</code> один раз за кадр. После отрисовки при <code>pb_frame_requested()</code> передай буфер в <code>pb_capture_rgba</code>. Без этих вызовов интерактивный тест не получит картинку. Поддержаны A, B, X, Y, STICKL, STICKR, L, R, ZL, ZR, PLUS, MINUS и направления крестовины LEFT, UP, RIGHT, DOWN. STICKL и STICKR означают нажатие стика. Одновременно отправляй только один запрос. Если ответ задержался, не дублируй ввод вслепую. Каждая команда получает собственный файл в каталоге прогона и может занимать несколько секунд.
+
 ## 5. Обработай сбой
 
 | Ситуация | Действие |
@@ -107,6 +113,7 @@ SHA-256 NRO, build_id, соответствующий ELF
 | `switch_collect(project, run)` | `collect PROJECT RUN` |
 | `switch_report(run, tail_bytes)` | `report RUN --tail-bytes 4096` |
 | `switch_frame(run)` | Открой `reports/<run>/frame.ppm` после сбора |
+| `switch_step(project, run, buttons, frames)` | `step PROJECT RUN RIGHT A --frames 3` или `step PROJECT RUN` |
 | `switch_files(project, remote)` | `list PROJECT PATH` |
 | `switch_upload(project, source, remote, verify)` | `put PROJECT FILE PATH --verify` |
 | `switch_download(project, remote)` | `get PROJECT PATH` |
