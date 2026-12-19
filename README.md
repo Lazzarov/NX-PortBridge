@@ -1,63 +1,90 @@
-# NX-PortBridge
+<p align="center">
+  <img src="assets/icon.jpg" alt="NX-PortBridge" width="148">
+</p>
 
-<img src="assets/icon.jpg" width="112" alt="NX-PortBridge icon">
+<h1 align="center">NX-PortBridge</h1>
 
-USB bridge for Windows and Nintendo Switch homebrew running under Atmosphere. It transfers test builds and assets, collects logs and screenshots, exposes device diagnostics, and keeps the console launcher available between runs.
+<p align="center">
+  <strong>USB bridge for Nintendo Switch homebrew development</strong><br>
+  Transfer builds, control instrumented ports, collect logs and frames, and diagnose the console from Windows.
+</p>
 
-## Features
+<p align="center">
+  <a href="https://github.com/Lazzarov/NX-PortBridge/releases"><img src="https://img.shields.io/github/v/release/Lazzarov/NX-PortBridge?include_prereleases&style=flat-square&label=release" alt="Latest release"></a>
+  <a href="https://github.com/Lazzarov/NX-PortBridge/actions/workflows/host.yml"><img src="https://img.shields.io/github/actions/workflow/status/Lazzarov/NX-PortBridge/host.yml?style=flat-square&label=checks" alt="Host checks"></a>
+  <a href="https://github.com/Lazzarov/NX-PortBridge/releases"><img src="https://img.shields.io/badge/platform-Windows%20%2B%20Switch-1677ff?style=flat-square" alt="Windows and Nintendo Switch"></a>
+</p>
 
-- Direct USB transport with local pairing and SHA-256 verification
+<p align="center">
+  <a href="https://github.com/Lazzarov/NX-PortBridge/releases">Releases</a> ·
+  <a href="docs/CLIENTS.md">Clients</a> ·
+  <a href="docs/SDK.md">Port SDK</a> ·
+  <a href="docs/PROTOCOL.md">Protocol</a> ·
+  <a href="skills/nx-portbridge/SKILL.md">Agent skill</a>
+</p>
+
+NX-PortBridge connects a Windows development machine to a homebrew-capable Nintendo Switch over USB. It is a development tool for ports and test builds. It does not include commercial games or copyrighted game files.
+
+## What it does
+
+<table>
+  <tr>
+    <td width="33%"><strong>Transfer</strong><br>Send NRO builds and assets with SHA-256 verification and resumable transfers.</td>
+    <td width="33%"><strong>Observe</strong><br>Collect bounded logs, PNG frames, FPS, memory, temperature and device diagnostics.</td>
+    <td width="33%"><strong>Control</strong><br>Run cooperative tests, send buttons, sticks and touch input, then stop or recover a run.</td>
+  </tr>
+</table>
+
+### Highlights
+
+- Direct USB transport with local pairing
 - NRO inspection before a build is sent to the console
-- Cooperative test start, stop, restart, and result collection
-- Button, stick, and touch input for instrumented ports
-- PNG frame capture, bounded log reads, FPS, memory, and temperature data
-- Resumable asset transfers and a managed 15 GiB test-artifact quota
-- Recovery reports for supported exits, exceptions, and stalled SDK ports
-- Command-line access and an optional MCP stdio server
+- Run, wait, collect, report, frame, tail and cancel commands
+- Button, analog stick and touchscreen input for instrumented ports
+- Recovery reports for supported exits, exceptions and stalled SDK ports
+- Managed 15 GiB test-artifact quota with preview, pin and cleanup commands
+- Local CLI and standard MCP stdio server
+- Portable skill for compatible AI agents and automation clients
 
-The bridge is independent from the game being tested. A port must link the PortBridge SDK to provide frame capture, input, progress, and cooperative shutdown.
+A port must link the PortBridge SDK to expose frame capture, input, progress and cooperative shutdown. The bridge remains independent from the game being tested.
 
-## Requirements
+## Quick start
 
-For the prebuilt beta archive
+### Requirements
 
 - Windows 10 or later
 - Python 3.12
 - A Nintendo Switch with Atmosphere and DBI
 - A USB data cable
 
-For local builds, install Git, devkitPro with devkitA64, libnx, and switch-tools. Set `DEVKITPRO` to the SDK root or put the SDK path in `.local/sdk.txt`.
+For local device builds, install Git, devkitPro with devkitA64, libnx and switch-tools. Set `DEVKITPRO` to the SDK root or put the SDK path in `.local/sdk.txt`.
 
-## Install the beta
+### 1. Install the host tools
 
-1. Download the matching `NX-PortBridge-<version>.zip` and `SHA256SUMS.txt` from the Releases page.
-2. Verify the archive checksum.
-3. Extract the archive to a short local path.
-4. Open DBI on the Switch and select **Run MTP Responder**.
-5. From the extracted folder run the setup script.
+Download the matching `NX-PortBridge-<version>.zip` and `SHA256SUMS.txt` from [Releases](https://github.com/Lazzarov/NX-PortBridge/releases), verify the checksum and extract the archive to a short permanent path.
+
+On the Switch, open **DBI → Run MTP Responder**, then run the setup script from the extracted folder.
 
 ```powershell
 .\scripts\setup.ps1 -Client MCP -InstallToSwitch
 ```
 
-Use `-Client CLI` when only the terminal is needed. The script creates the local Python environment, exports generic MCP client configuration, optionally installs the Switch files through DBI, and runs host diagnostics.
+Use `-Client CLI` when you only need the terminal. The setup script creates the local Python environment, exports generic client configuration, can install the Switch files through DBI and runs host diagnostics.
 
-## Start the Switch service
+### 2. Start the Switch service
 
-After installation, close DBI and launch **NX-PortBridge** in Application Mode. Keep the USB cable connected and leave the launcher open while a test is running.
+Close DBI and launch **NX-PortBridge** in **Application Mode**. Keep the USB cable connected and leave the launcher open during a test.
 
-The launcher controls are
-
-| Button | Action |
+| Switch button | Action |
 | --- | --- |
-| X | Toggle the built-in panel |
-| A | Turn the panel on |
-| B | Close the launcher while leaving the USB service active |
-| + | Stop the service and exit |
+| **X** | Toggle the built-in panel |
+| **A** | Turn the panel on |
+| **B** | Close the launcher while leaving the USB service active |
+| **+** | Stop the service and exit |
 
-The bridge requests that Windows and the Switch stay awake during an active session. Manual sleep, a power loss, a reboot, or a full Horizon hang can still interrupt the connection.
+The bridge asks Windows and the Switch to stay awake during an active session. Manual sleep, power loss, reboot or a full Horizon hang can still interrupt the connection.
 
-## Command-line quick start
+## Command-line workflow
 
 Run commands from the extracted folder.
 
@@ -68,7 +95,7 @@ python -m portbridge inspect .\build\probe.nro
 python -m portbridge probe
 ```
 
-To run an instrumented port
+Start an instrumented port and keep the returned run ID for every later command.
 
 ```powershell
 $job = python -m portbridge run demo C:\Projects\demo\build\demo.nro --seconds 120 | ConvertFrom-Json
@@ -78,9 +105,7 @@ python -m portbridge report $job.run
 python -m portbridge frame $job.run
 ```
 
-The `run` response contains the authoritative run ID. Always use that same ID with `wait`, `collect`, `report`, `frame`, `tail`, and `cancel`. A queued upload is not proof that the NRO started on the console.
-
-Useful commands include
+Useful input, health and recovery commands include
 
 ```powershell
 python -m portbridge step demo $job.run RIGHT --frames 3
@@ -93,37 +118,33 @@ python -m portbridge verify demo $job.run
 python -m portbridge cancel $job.run
 ```
 
+A queued upload is not proof that the NRO started on the console. Use the authoritative run ID from `run` with `wait`, `collect`, `report`, `frame`, `tail` and `cancel`.
+
 ## MCP and automation clients
 
-The local server uses standard MCP stdio transport and works with any compatible client. Export configuration files with
+The host server uses standard MCP stdio transport and works with compatible local clients.
 
 ```powershell
 python -m portbridge config --export
 ```
 
-The generated files are written to `.local/clients/`. Use the configuration format supported by the client you choose. The available operations cover status, self-test, NRO inspection, test runs, logs, frames, input, transfers, storage, diagnostics, and recovery.
+Generated configurations are written to `.local/clients/`. Supported operations include status, self-test, NRO inspection, test runs, logs, frames, input, transfers, storage, diagnostics and recovery. See [docs/CLIENTS.md](docs/CLIENTS.md) for client formats and data-safety guidance.
 
-## Skill for AI agents
+## Integrate a port
 
-The repository includes a client-neutral skill at [skills/nx-portbridge/SKILL.md](skills/nx-portbridge/SKILL.md). Give this file to an AI agent that needs to operate PortBridge through MCP or the CLI. It describes the run lifecycle, exact run-ID handling, input and frame checks, recovery after USB loss, storage cleanup, and data-safety boundaries.
+The SDK is provided in `build/portbridge.h` and `build/libportbridge.a`. Link the library with `-Wl,--wrap=main` and call the SDK from the game loop where appropriate.
 
-The skill is a portable user-facing integration file. It does not depend on a specific model, client, or editor.
+- `pb_buttons` or `pb_input` receives virtual input.
+- `pb_presented` marks a successful frame.
+- `pb_capture_rgba` supplies a frame when a capture is requested.
+- `pb_progress` reports progress during long loading work.
+- `pb_should_stop` lets the game exit cooperatively.
 
-## Build a port with the SDK
-
-The SDK files are in `build/portbridge.h` and `build/libportbridge.a`. Link the library with `-Wl,--wrap=main` and call the SDK once per frame where appropriate.
-
-- Call `pb_buttons` or `pb_input` to receive virtual input.
-- Call `pb_presented` after a successful frame.
-- Use `pb_capture_rgba` when a frame is requested.
-- Call `pb_progress` during long loading work.
-- Check `pb_should_stop` and return from the game loop when shutdown is requested.
-
-See [SDK.md](docs/SDK.md), [PROTOCOL.md](docs/PROTOCOL.md), and the examples directory for C, C++, C#, and SDL integration.
+See the [SDK guide](docs/SDK.md), [protocol reference](docs/PROTOCOL.md) and [examples](examples/) for C, C++, C# and SDL integration.
 
 ## Storage and recovery
 
-Test artifacts are stored under `work/<project>/runs/<run-id>/`. The managed limit is 15 GiB. Use the storage commands to preview, pin, unpin, or remove bridge-created artifacts.
+Bridge-created artifacts are stored under `work/<project>/runs/<run-id>/`. The managed limit is 15 GiB.
 
 ```powershell
 python -m portbridge storage preview
@@ -131,16 +152,25 @@ python -m portbridge storage pin demo $job.run
 python -m portbridge storage delete demo $job.run stdout.log
 ```
 
-When a connection drops, query `status` first and continue with the original run ID. Use `collect` and `report` before attempting another start. A completely hung game thread or a console-level failure can require a manual return to the launcher.
+When a connection drops, query `status` first and continue with the original run ID. Collect and report the existing run before attempting another start. A completely hung game thread or console-level failure can still require a manual return to the launcher.
 
-## Troubleshooting
+## Documentation
+
+- [Client setup and MCP configuration](docs/CLIENTS.md)
+- [SDK integration guide](docs/SDK.md)
+- [Wire protocol](docs/PROTOCOL.md)
+- [Diagnostics and health reports](docs/DIAGNOSTICS.md)
+- [Test saves](docs/TEST_SAVES.md)
+- [Portable skill for AI agents](skills/nx-portbridge/SKILL.md)
+
+## Troubleshooting and data safety
 
 - `dbi` means the console is in installation mode. Close DBI and launch NX-PortBridge in Application Mode.
-- `offline` means Windows cannot currently see the paired USB service. Check the cable and the running launcher.
-- `launcher=false` during a run is expected. Wait for the run to finish before starting another one.
-- A frame in the local cache can be older than the failure. Compare its timestamp with the collected logs.
-- Never publish `.local/pair.bin`, user saves, reports, SDK build intermediates, or private test data.
+- `offline` means Windows cannot currently see the paired USB service. Check the cable and running launcher.
+- `launcher=false` during a run can be expected. Wait for the run to finish before starting another one.
+- A cached frame can be older than the failure. Compare its timestamp with collected logs.
+- Never publish `.local/pair.bin`, user saves, private reports, SDK build intermediates or private test data.
 
 ## License
 
-The project license and third-party notices are in [docs/licenses](docs/licenses). NX-PortBridge is an independent homebrew development tool and does not include any commercial game files.
+The project license and third-party notices are in [docs/licenses](docs/licenses). NX-PortBridge is an independent homebrew development tool and does not include commercial game files.
