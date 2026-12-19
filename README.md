@@ -103,6 +103,12 @@ python -m portbridge config --export
 
 The generated files are written to `.local/clients/`. Use the configuration format supported by the client you choose. The available operations cover status, self-test, NRO inspection, test runs, logs, frames, input, transfers, storage, diagnostics, and recovery.
 
+## Skill for AI agents
+
+The repository includes a client-neutral skill at [skills/nx-portbridge/SKILL.md](skills/nx-portbridge/SKILL.md). Give this file to an AI agent that needs to operate PortBridge through MCP or the CLI. It describes the run lifecycle, exact run-ID handling, input and frame checks, recovery after USB loss, storage cleanup, and data-safety boundaries.
+
+The skill is a portable user-facing integration file. It does not depend on a specific model, client, or editor.
+
 ## Build a port with the SDK
 
 The SDK files are in `build/portbridge.h` and `build/libportbridge.a`. Link the library with `-Wl,--wrap=main` and call the SDK once per frame where appropriate.

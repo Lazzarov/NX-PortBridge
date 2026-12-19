@@ -26,7 +26,7 @@ def main():
         raise ValueError("Updater contains a different launcher or service")
     members = ["README.md","Start-PortBridge.cmd","requirements.txt","server.py","nxbridge.py",
                "assets/icon.jpg","assets/icon.png","scripts/mtp.ps1","scripts/setup.ps1","scripts/package.py",
-               "scripts/recovery_check.py",
+               "scripts/recovery_check.py","skills/nx-portbridge/SKILL.md",
                "build/NX-PortBridge.nro","build/exefs.nsp","build/identity.json","build/probe.nro",
                "build/portbridge.h","build/libportbridge.a","build/update-device.nro","build/controls.nro",
                "build/recovery.nro"]
