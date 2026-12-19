@@ -1,194 +1,140 @@
 # NX-PortBridge
 
-<img src="assets/icon.jpg" width="112" alt="Знак терминала с оранжевым USB-разъёмом">
+<img src="assets/icon.jpg" width="112" alt="NX-PortBridge icon">
 
-Автор приложения — **Lazar0v**.
+USB bridge for Windows and Nintendo Switch homebrew running under Atmosphere. It transfers test builds and assets, collects logs and screenshots, exposes device diagnostics, and keeps the console launcher available between runs.
 
-NX-PortBridge связывает Windows и Nintendo Switch первого поколения с Atmosphère по USB. Через локальный MCP-сервер или терминал ИИ-агент может отправлять сборки, запускать тесты и анализировать результаты. USB-сервис работает отдельно от тестируемой игры.
+## Features
 
-**[Владельцу ПК и Switch](docs/CLIENTS.md)** · **[ИИ-агенту, разрабатывающему порт](docs/AGENT.md)** · [Статус проверок](HANDOFF.md) · [Протокол USB](docs/PROTOCOL.md)
+- Direct USB transport with local pairing and SHA-256 verification
+- NRO inspection before a build is sent to the console
+- Cooperative test start, stop, restart, and result collection
+- Button, stick, and touch input for instrumented ports
+- PNG frame capture, bounded log reads, FPS, memory, and temperature data
+- Resumable asset transfers and a managed 15 GiB test-artifact quota
+- Recovery reports for supported exits, exceptions, and stalled SDK ports
+- Command-line access and an optional MCP stdio server
 
-## Что умеет версия 0.4.0
+The bridge is independent from the game being tested. A port must link the PortBridge SDK to provide frame capture, input, progress, and cooperative shutdown.
 
-- Возвращает управление лаунчеру при штатном выходе, вызове `exit(code)` в главном потоке и перехваченном исключении C++ в поддерживаемой сборке. При остановке игрового цикла SDK сохраняет отчёт и отправляет запрос на выход.
-- Записывает действия агента, воспроизводит подтверждённые шаги на новой сборке и сравнивает метрики. В отчёте доступны последние логи, этап игры, снимок и стек, если порт успел их записать. [Работа с диагностикой](docs/DIAGNOSTICS.md).
-- Показывает заряд, температуру батареи и чипа, загрузку главного потока, FPS и память при наличии данных. Загрузку GPU передаёт сам рендерер через интерфейс SDK.
-- Продолжает передачу больших ресурсов после обрыва. Создаёт проверенные копии отдельных [профилей для тестов](docs/TEST_SAVES.md).
-- Поддерживает 31 инструмент MCP. После обновления перезапустите клиент MCP или откройте новый чат. Для новых функций внутри игры пересоберите тестовый порт с SDK 0.4.0.
+## Requirements
 
-## Быстрый старт на ПК
+For the prebuilt beta archive
 
-Для готового ZIP нужны Windows, Python 3.12 и PowerShell. При сборке из исходников дополнительно установите Git и devkitPro с devkitA64, libnx и switch-tools. Переменная `DEVKITPRO` указывает на корневой каталог SDK. Альтернативный локальный путь можно записать в `.local/sdk.txt`.
+- Windows 10 or later
+- Python 3.12
+- A Nintendo Switch with Atmosphere and DBI
+- A USB data cable
 
-Для первой установки откройте MTP-режим DBI на консоли, подключите USB и выполните из каталога моста одну подходящую команду.
+For local builds, install Git, devkitPro with devkitA64, libnx, and switch-tools. Set `DEVKITPRO` to the SDK root or put the SDK path in `.local/sdk.txt`.
 
-~~~powershell
-# Автовыбор Codex при наличии или экспорт конфигураций MCP
-.\scripts\setup.ps1 -InstallToSwitch
+## Install the beta
 
-# Другой клиент MCP без обращения к Codex
+1. Download the matching `NX-PortBridge-<version>.zip` and `SHA256SUMS.txt` from the Releases page.
+2. Verify the archive checksum.
+3. Extract the archive to a short local path.
+4. Open DBI on the Switch and select **Run MTP Responder**.
+5. From the extracted folder run the setup script.
+
+```powershell
 .\scripts\setup.ps1 -Client MCP -InstallToSwitch
+```
 
-# Только терминал, без зависимостей MCP
-.\scripts\setup.ps1 -Client CLI -InstallToSwitch
-~~~
+Use `-Client CLI` when only the terminal is needed. The script creates the local Python environment, exports generic MCP client configuration, optionally installs the Switch files through DBI, and runs host diagnostics.
 
-Если Switch уже сопряжён, оставьте прежний каталог установки и опустите `-InstallToSwitch`. Смена ИИ-клиента не требует обновления карты. Для обновления старой версии следуйте [инструкции ниже](#обновление-моста).
+## Start the Switch service
 
-При установленном Codex сценарий по умолчанию регистрирует `nx-portbridge`. В новом чате вызовите `switch_guide`. Для других клиентов используйте готовые файлы из `.local/clients/` по [инструкции подключения](docs/CLIENTS.md). Агент с терминалом может прочитать ту же инструкцию по разработке командой `python -m portbridge guide`.
+After installation, close DBI and launch **NX-PortBridge** in Application Mode. Keep the USB cable connected and leave the launcher open while a test is running.
 
-## Один раз на консоли
+The launcher controls are
 
-1. Если файлы уже проверены через DBI, закройте его MTP-режим и оставьте USB-кабель подключённым.
-2. Запустите **NX-PortBridge** в режиме приложения. Для Homebrew Menu удерживайте R при открытии игры до появления меню. Запуск через альбом подходит только для управления сервисом.
-3. Для плитки HOME откройте [Sphaira](https://github.com/NaGaa95/sphaira) и выделите **NX-PortBridge** в разделе Homebrew. Нажмите **X → Install Forwarder**. Проверьте иконку, имя и автора Lazar0v. Оставьте стандартные настройки, выберите **Create Forwarder** и подтвердите установку на консоли. Названия пунктов зависят от версии Sphaira. Плитка запускает файл /switch/NX-PortBridge/NX-PortBridge.nro по исходному пути. Чтобы обновить значок старой плитки, пересоздайте её после обновления NRO.
-4. На экране проверьте USB online, Application и нулевой код idle. В MCP-клиенте вызовите `switch_status` и на свободной консоли `switch_selftest`. В терминале выполните `python -m portbridge doctor` и `python -m portbridge probe`. При обычном завершении теста лаунчер открывается снова. Успешная запись на карту сама по себе не подтверждает запуск на устройстве.
+| Button | Action |
+| --- | --- |
+| X | Toggle the built-in panel |
+| A | Turn the panel on |
+| B | Close the launcher while leaving the USB service active |
+| + | Stop the service and exit |
 
-| Управление в лаунчере | Действие |
-|---|---|
-| X | Выключить или включить встроенную панель, включая OLED |
-| A | Включить панель |
-| B | Закрыть лаунчер и оставить USB-сервис. Для следующего запуска откройте лаунчер снова |
-| + | Остановить сервис и выйти |
-| `switch_screen` через MCP | Выключить или вернуть экран независимо от тестового приложения |
-| `switch_stop` через MCP | Завершить сессию, запросить остановку теста и вернуть экран |
+The bridge requests that Windows and the Switch stay awake during an active session. Manual sleep, a power loss, a reboot, or a full Horizon hang can still interrupt the connection.
 
-Пока сервис работает, он периодически сообщает о пользовательской активности. Лаунчер и библиотека теста дополнительно запрещают автоматический сон на время работы. Системный таймер сна и сохранённая яркость не меняются. Ручной сон, разрядка, отключение питания, перезагрузка или сбой Horizon могут прервать связь. USB-порт ПК может не обеспечивать питание под длительной нагрузкой. При обрыве связи с выключенным экраном отсоедините USB и дождитесь восстановления панели. Для DBI сначала остановите сервис.
+## Command-line quick start
 
-## Работа агента
+Run commands from the extracted folder.
 
-Сначала определите задачу и проект. Мост сам не запрашивает задания у модели. Агент получает [руководство](docs/AGENT.md) через `switch_guide` или ресурс `portbridge://docs/agent`. После `switch_collect` инструменты `switch_report` и `switch_frame` возвращают текст результатов и сохранённый кадр прямо в MCP-клиент. Они работают с локальной копией, даже если USB уже отключён.
-
-После сопряжения установщик или MCP запускает отдельный процесс Windows. Он удерживает ПК от автоматического сна даже после закрытия чата и во время смены приложений на Switch. В режиме auto при потере USB больше чем на 90 секунд процесс снимает запрос и продолжает ждать подключения. Состояние показывает команда <code>python -m portbridge guard status</code>. Для работы без USB до явной остановки доступны команды <code>guard start</code> и <code>guard stop</code>. Экран ПК может гаснуть. [Режимы работы и отключение](docs/CLIENTS.md#сон-пк).
-
-## Проверить управление по снимкам
-
-Пример `build/controls.nro` показывает на Switch меню с тремя ячейками. Вызовите `switch_run` для проекта `controls` с абсолютным путём к этому файлу и лимитом 120 секунд. Дождитесь `phase=running`. Из ответа возьмите `run` и передайте его в следующие вызовы.
-
-| Вызов MCP | Изображение с Switch |
-|---|---|
-| `switch_step("controls", run, [], 1)` | Первая ячейка выделена оранжевым |
-| `switch_step("controls", run, ["RIGHT"], 3)` | Выделение перешло на вторую ячейку |
-| `switch_step("controls", run, ["A"], 3)` | Вторая ячейка стала зелёной |
-| `switch_step("controls", run, ["B"], 3)` | Выбор отменён |
-| `switch_cancel_test(run)` | Возврат в лаунчер после обработки запроса |
-
-Та же проверка доступна из терминала. Для каждого шага программа возвращает путь к PNG на ПК.
-
-~~~powershell
-$job = python -m portbridge run controls .\build\controls.nro --seconds 120 | ConvertFrom-Json
-if ($LASTEXITCODE -or !$job.run) { throw 'Check status before retrying' }
+```powershell
+python -m portbridge doctor
 python -m portbridge status
-# Продолжайте при phase=running и совпадении идентификатора.
-python -m portbridge step controls $job.run
-python -m portbridge step controls $job.run RIGHT --frames 3
-python -m portbridge step controls $job.run A --frames 3
-python -m portbridge step controls $job.run B --frames 3
-python -m portbridge step controls $job.run --left 1 0 --right 0 -0.5 --frames 5
-python -m portbridge step controls $job.run --touch 0.2 0.56 --to 0.8 0.56 --frames 15
-python -m portbridge tail controls $job.run --name stdout.log
-python -m portbridge health controls $job.run
-python -m portbridge verify controls $job.run
+python -m portbridge inspect .\build\probe.nro
+python -m portbridge probe
+```
+
+To run an instrumented port
+
+```powershell
+$job = python -m portbridge run demo C:\Projects\demo\build\demo.nro --seconds 120 | ConvertFrom-Json
+python -m portbridge wait demo $job.run
+python -m portbridge collect demo $job.run
+python -m portbridge report $job.run
+python -m portbridge frame $job.run
+```
+
+The `run` response contains the authoritative run ID. Always use that same ID with `wait`, `collect`, `report`, `frame`, `tail`, and `cancel`. A queued upload is not proof that the NRO started on the console.
+
+Useful commands include
+
+```powershell
+python -m portbridge step demo $job.run RIGHT --frames 3
+python -m portbridge step demo $job.run A --frames 2
+python -m portbridge step demo $job.run --left 0.6 0 --right 0 -0.5 --frames 12
+python -m portbridge step demo $job.run --touch 0.2 0.56 --to 0.8 0.56 --frames 15
+python -m portbridge health demo $job.run
+python -m portbridge tail demo $job.run --name stderr.log
+python -m portbridge verify demo $job.run
 python -m portbridge cancel $job.run
-python -m portbridge wait controls $job.run
-~~~
+```
 
-Каждый шаг возвращает один кадр из тестовой сборки. Игра продолжает работать между вызовами. Для быстрой последовательности нажатий используйте заранее заданный сценарий. Управление и снимки требуют поддержки в исходниках порта. Системное меню и произвольные установленные игры этим способом недоступны.
+## MCP and automation clients
 
-## Итерация разработки
+The local server uses standard MCP stdio transport and works with any compatible client. Export configuration files with
 
-~~~powershell
-python -m portbridge build
-python -m portbridge pipeline examples/probe.json --build-only
-python -m portbridge pipeline examples/probe.json
-python -m portbridge status
-python -m portbridge screen off
-python -m portbridge screen on
-# Только для явного окончания всей сессии
-# python -m portbridge stop
-~~~
+```powershell
+python -m portbridge config --export
+```
 
-Профиль [examples/probe.json](examples/probe.json) связывает команды сборки, путь к NRO, тестовые нажатия и ожидаемые строки лога. Поле root считается от расположения JSON. Команды запускаются массивами аргументов без оболочки. Используйте только проверенные локальные профили. Доступны подстановки {python}, {bridge} и {sdk} для интерпретатора, каталога моста и каталога со статической библиотекой. В assets можно перечислить объекты с полями source, remote и verify. Большие неизменяемые ресурсы загружайте один раз через sync.
+The generated files are written to `.local/clients/`. Use the configuration format supported by the client you choose. The available operations cover status, self-test, NRO inspection, test runs, logs, frames, input, transfers, storage, diagnostics, and recovery.
 
-~~~powershell
-python -m portbridge inspect .\demo.nro
-python -m portbridge put demo .\settings.json settings.json --verify
-python -m portbridge sync demo .\resources resources
-python -m portbridge list demo data
-python -m portbridge run demo .\demo.nro --events examples/input.json --seconds 120 --wait 150
-python -m portbridge collect demo $runId
-python -m portbridge report $runId
-python -m portbridge get demo runs/$runId/stderr.log
-python -m portbridge cancel $runId
-python -m portbridge symbolize .\demo.elf 0x1234
-~~~
+## Build a port with the SDK
 
-Сохраните в `$runId` идентификатор нужного прогона из ответа `run` или `status`. Команда `cancel` применяется только к незавершённому тесту. По умолчанию run возвращает ID после подтверждения. Опция --wait задаёт время ожидания ПК, --seconds задаёт добровольный предел одного теста. Значение 0 отключает соответствующий таймер. Ограничения на продолжительность сеанса отсутствуют. Для быстрой диагностики в DBI доступна команда diagnostics.
+The SDK files are in `build/portbridge.h` and `build/libportbridge.a`. Link the library with `-Wl,--wrap=main` and call the SDK once per frame where appropriate.
 
-### Повторная проверка
+- Call `pb_buttons` or `pb_input` to receive virtual input.
+- Call `pb_presented` after a successful frame.
+- Use `pb_capture_rgba` when a frame is requested.
+- Call `pb_progress` during long loading work.
+- Check `pb_should_stop` and return from the game loop when shutdown is requested.
 
-В версии 0.3.0 команда `sync` сравнивает файлы с картой по SHA-256 и размеру. При повторном запуске передаются только отличия. Удалять отсутствующие на ПК ресурсы она не будет. Для аргументов запуска добавьте к `run` или `restart`, например, `--arg=--map --arg="test 01"`. В JSON-профиле используйте `"args": ["--map", "test 01"]`.
+See [SDK.md](docs/SDK.md), [PROTOCOL.md](docs/PROTOCOL.md), and the examples directory for C, C++, C#, and SDL integration.
 
-~~~powershell
-python -m portbridge history demo
-python -m portbridge resume demo $runId
-python -m portbridge frame $runId
-python -m portbridge restart demo $runId .\build\demo.nro --seconds 120
-~~~
+## Storage and recovery
 
-`resume` обновляет отчёт исходного прогона и последний сохранённый кадр. `frame` открывает локальный кеш и возвращает путь к PNG. Для свежего кадра работающей игры используйте `step` без кнопок. `restart` останавливает выбранную игру через SDK, собирает результаты и ждёт лаунчер. Возьмите ID следующего запуска из `next.run`. Если тест завис и не обрабатывает выход, новая игра не запускается.
+Test artifacts are stored under `work/<project>/runs/<run-id>/`. The managed limit is 15 GiB. Use the storage commands to preview, pin, unpin, or remove bridge-created artifacts.
 
-### Место на карте
-
-Мост учитывает общий объём тестовых сборок, кадров и журналов в `work/<проект>/runs/<ID>/`. Лимит составляет **15 ГиБ**. На 90% (13,5 ГиБ) появится предупреждение в лаунчере и статусе агента. Для новой установки автоматическая очистка включается один раз командой `storage enable`. Настройка хранится на карте. Проверить её можно через `status` по полю `auto_clean`.
-
-~~~powershell
+```powershell
 python -m portbridge storage preview
-python -m portbridge storage preview demo $runId
-python -m portbridge storage pin demo $runId stdout.log
-python -m portbridge storage enable
-~~~
+python -m portbridge storage pin demo $job.run
+python -m portbridge storage delete demo $job.run stdout.log
+```
 
-Агент может закрепить весь прогон, опустив имя файла. Для снятия закрепления используется `unpin`, для досрочного удаления ненужного файла — `delete`. На пороге модуль начинает с самых старых завершённых тестов и останавливается ниже лимита. Проверка периодическая, поэтому объём может временно превысить порог. Незавершённые тесты, последняя успешная сборка каждого проекта со своим отчётом и закреплённые файлы защищены от обоих видов удаления. Если защищённые файлы сами занимают весь лимит, останется предупреждение. Отключение автоочистки через `storage disable` сохраняет закрепления. Папки data, backup, пользовательские сохранения, неизвестные файлы и отчёты на ПК в очистку не входят.
+When a connection drops, query `status` first and continue with the original run ID. Use `collect` and `report` before attempting another start. A completely hung game thread or a console-level failure can require a manual return to the launcher.
 
-### Как работает восстановление
+## Troubleshooting
 
-Контроль прогресса включается в самой игре после первого сигнала SDK. По умолчанию после 120 секунд без прогресса он запрашивает выход из теста. Это ограничение не влияет на продолжительность сеанса моста. Для конкретного теста доступен параметр `--stall-seconds` со значением от 5 до 86400. Значение 0 отключает проверку зависания. Для явной паузы и длительной загрузки см. [руководство SDK](docs/SDK.md).
+- `dbi` means the console is in installation mode. Close DBI and launch NX-PortBridge in Application Mode.
+- `offline` means Windows cannot currently see the paired USB service. Check the cable and the running launcher.
+- `launcher=false` during a run is expected. Wait for the run to finish before starting another one.
+- A frame in the local cache can be older than the failure. Compare its timestamp with the collected logs.
+- Never publish `.local/pair.bin`, user saves, reports, SDK build intermediates, or private test data.
 
-На Windows при запуске без ожидания отдельный наблюдатель собирает отчёт об ошибке даже после закрытия чата. Ответ `run` содержит его PID. Он проверяет только один прогон, не вводит команды в игру и не повторяет запуск самостоятельно. При запуске с ожиданием результаты собирает сама команда `wait`. Отчёт сохраняется в `reports/<ID>/diagnostics.json`.
+## License
 
-Проверить возврат можно на свободной консоли командой `python scripts/recovery_check.py pause stall exit exception`. По очереди запускаются пауза, остановка прогресса с обработкой сигнала, выход с кодом 37 и перехватываемое исключение C++. Каждый запуск проверяет готовность лаунчера. Эти проверки не вызывают аппаратную ошибку.
-
-Если все потоки игры заблокированы и не реагируют на сигнал, SDK не сможет завершить игру. Если Horizon закрыла весь процесс приложения, для следующего запуска может потребоваться снова открыть лаунчер. Сервис USB продолжает работать отдельно, пока доступна ОС. Прежде чем повторить запуск, проверьте `status`, `resume` и `bundle`.
-
-### Большие ресурсы
-
-Загрузки размером больше 16 МиБ идут блоками по 16 МиБ. После обрыва запустите тот же `put` или `sync` с тем же файлом и путём. Мост проверит SHA-256 принятой части перед продолжением и всего файла перед заменой. До успешной проверки доступна прежняя версия ресурса. Для скачивания повторите `get`. Понадобится место под временную копию. Содержимое `data`, `backup` и `transfers` не входит в лимит отчётов в 15 ГиБ.
-
-## Подключить порт
-
-Подключите [examples/PortBridge.cmake](examples/PortBridge.cmake) и вызовите enable_portbridge(цель) для тестового исполняемого файла. Для контроля зависаний и диагностики пересоберите порт с библиотекой 0.4.0. При прямой линковке добавьте -Wl,--wrap=main и build/libportbridge.a перед -lnx. Используйте обычный main(int argc, char **argv). При отдельном запуске без аргументов моста обёртка передаёт управление игре. Для собственного загрузчика нужно адаптировать точку входа.
-
-- В игровом цикле проверяйте pb_should_stop() и штатно возвращайтесь из main. Это обеспечивает возврат к следующему заданию.
-- Получайте путь к ресурсам через pb_data_dir(), к текущему прогону через pb_run_dir(). Вне теста они вернут NULL.
-- Передавайте маску кнопок через pb_buttons(frame, physical). Сценарий содержит номер первого кадра, исключённый верхний предел и маску кнопок libnx. Ввод действует внутри подключённого порта.
-- Сохраняйте измерения через pb_metric(name, value). Для снимка передайте буфер RGBA8 в pb_capture_rgba. Поддерживаются изображения до 1920 × 1080. Обычный снимок записывается в frame.ppm. Для интерактивного режима вызывайте pb_buttons один раз за кадр. После отрисовки при pb_frame_requested() передавайте тот же буфер в pb_capture_rgba. Для Vulkan потребуется чтение кадра самим портом. Пример приведён в [controls.c](device/controls.c).
-- Вывод stdout и stderr перенаправляется в файлы прогона. Команда collect сохраняет их вместе с метриками, кадром и кодом выхода в reports. Прерывание до записи может оставить неполные данные.
-- Для стиков и сенсора пересоберите порт с SDK **0.4.0**. Передайте физическое состояние в `pb_input` один раз за кадр вместо `pb_buttons`. Вызывайте `pb_presented()` при успешном выводе кадра. Подробные примеры для C, C++, SDL и C# приведены в [инструкции SDK](docs/SDK.md).
-
-Мост работает с каталогами проектов внутри /switch/NX-PortBridge/work/. Исходные данные других приложений, NAND и ключи консоли не входят в область команд. Предыдущая версия заменяемого ресурса хранится в backup. Для файлов ресурсов команды put, sync и get поддерживают до 4 ГиБ минус 1 байт на файл. Команда запуска NRO ограничена 512 МиБ с учётом заголовка, плана и подписи. Из логов размером свыше 32 МиБ команда collect забирает последний МиБ. Свободное место видно в status.
-
-## Обновление моста
-
-1. Распакуйте новый релиз поверх прежней установки на ПК. Сохраните локальный каталог `.local` с ключом сопряжения. Запустите `.\scripts\setup.ps1` без флага установки на Switch.
-2. Откройте прежний NX-PortBridge в режиме приложения и дождитесь `launcher=true`. На версии 0.1.0 не используйте X. Если дисплей не возвращается, коротко нажмите POWER, подождите несколько секунд, снова коротко нажмите POWER и полностью разблокируйте Switch.
-3. Выполните `python -m portbridge update-device`. Будут проверены контрольные суммы установленных программ. Обновление распознаёт исходную 0.1.0, предварительный лаунчер 0.2.0 и выпуски 0.2.1 и 0.3.0. Неизвестные сборки и занятые резервные файлы блокируют замену. Пока идёт обновление, не прерывайте питание.
-4. После однократного переподключения USB проверьте `service_version`, обе контрольные суммы и `launcher=true`. При ошибке сначала запросите `status` и соберите отчёт по тому же ID. Прежние программы хранятся рядом с новыми с расширением `.bak`. При необходимости восстановите их через DBI после остановки моста. Не переименовывайте и не заменяйте `pair.bin`.
-
-## Установка и восстановление
-
-Начальная установка создаёт только две собственные папки на карте. Вторая содержит exefs.nsp для Atmosphère в /atmosphere/contents/4200000050425247/. Флаг boot2 не устанавливается. Модуль стартует по запросу приложения. При повторной начальной установке сценарий проверяет файлы и останавливается при несовпадении, чтобы не перезаписать существующую установку. Сохраните .local/pair.bin. Персональная копия dist/sd содержит ключ, её нельзя публиковать.
-
-Если тест упал, сначала запросите status и collect. Пока системный модуль жив, доступ к записанным данным сохраняется. Если launcher=false и приложение закрылось, для новой сборки снова откройте NX-PortBridge с HOME. При полном зависании ОС мост не может восстановить консоль. Описание протокола и границ восстановления есть в [документации](docs/PROTOCOL.md).
-
-Для удаления нажмите + в лаунчере, удалите созданный ярлык через управление приложениями и сохраните нужные результаты из work. После остановки можно убрать обе папки проекта с карты. В Codex используйте `codex mcp remove nx-portbridge`. В других клиентах удалите только запись `nx-portbridge` из соответствующего раздела. Не удаляйте родительские папки switch или atmosphere/contents.
+The project license and third-party notices are in [docs/licenses](docs/licenses). NX-PortBridge is an independent homebrew development tool and does not include any commercial game files.

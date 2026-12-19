@@ -1,9 +1,9 @@
-"""Local MCP stdio server with a built-in operating guide for development agents."""
+"""Local MCP stdio server for NX-PortBridge."""
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 from mcp.server.fastmcp import FastMCP, Image
-from portbridge import actions, clients, reports, workflow, power, interactive, session, transport
+from portbridge import actions, reports, workflow, power, interactive, session, transport
 from portbridge import diagnostics, test_saves
 from portbridge.protocol import inspect_nro
 from portbridge.transport import collect, command, run_test, state
@@ -19,24 +19,11 @@ mcp = FastMCP(
     "NX-PortBridge",
     lifespan=lifespan,
     instructions=(
-        "Start with switch_guide and switch_status. The connected Windows PC hosts the files. "
-        "Use absolute local paths. Match project and run ID before acting. A queued upload is not "
-        "a successful hardware test. After a disconnect, reconcile the original run before retrying. "
-        "Keep the USB service running until the user explicitly requests switch_stop."
+        "The connected Windows PC hosts the files. Use absolute local paths and match the project "
+        "and run ID before acting. A queued upload is not a successful hardware test. After a "
+        "disconnect, reconcile the original run before retrying."
     ),
 )
-
-
-@mcp.resource(clients.GUIDE_URI, mime_type="text/markdown")
-def agent_guide() -> str:
-    """NX-PortBridge operating guide, available offline."""
-    return clients.guide()
-
-
-@mcp.tool()
-def switch_guide() -> str:
-    """Read the built-in agent guide for setup, test runs, recovery and handoff. No device access."""
-    return clients.guide()
 
 
 @mcp.tool()
@@ -89,7 +76,7 @@ def switch_restart(project: str, run: str, nro: str, seconds: int = 0,
 
 @mcp.tool()
 def switch_bundle(run: str) -> dict:
-    """Create a local diagnostic report from cached files, last frame, stack and recent agent actions."""
+    """Create a local diagnostic report from cached files, the last frame, and the stack."""
     return diagnostics.bundle(run)
 
 

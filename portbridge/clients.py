@@ -7,11 +7,6 @@ from .toolchain import LOCAL, ROOT
 
 SERVER = "nx-portbridge"
 FORMATS = ("mcp", "stdio", "vscode", "opencode")
-GUIDE_URI = "portbridge://docs/agent"
-
-
-def guide():
-    return (ROOT / "docs" / "AGENT.md").read_text(encoding="utf-8")
 
 
 def interpreter():

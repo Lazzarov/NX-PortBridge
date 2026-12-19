@@ -1,4 +1,4 @@
-"""Create a redistributable private preview from an explicit file list. Never zip the SD staging tree."""
+"""Create a redistributable beta archive from an explicit file list."""
 from pathlib import Path
 import hashlib
 import io
@@ -19,12 +19,12 @@ def main():
     target = dist/f"NX-PortBridge-{VERSION}.zip"
     check_sysmodule(BUILD/"exefs.nsp")
     check_launcher(BUILD/"NX-PortBridge.nro")
-    for nro in ("NX-PortBridge.nro","probe.nro","controls.nro","recovery.nro","update-device.nro"):
-        inspect_nro(BUILD/nro)
+    for nro_name in ("NX-PortBridge.nro","probe.nro","controls.nro","recovery.nro","update-device.nro"):
+        inspect_nro(BUILD/nro_name)
     updater = (BUILD/"update-device.nro").read_bytes()
     if any((BUILD/name).read_bytes() not in updater for name in ("NX-PortBridge.nro","exefs.nsp")):
         raise ValueError("Updater contains a different launcher or service")
-    members = ["README.md","Start-PortBridge.cmd","requirements.txt","server.py","nxbridge.py","AGENTS.md","HANDOFF.md",
+    members = ["README.md","Start-PortBridge.cmd","requirements.txt","server.py","nxbridge.py",
                "assets/icon.jpg","assets/icon.png","scripts/mtp.ps1","scripts/setup.ps1","scripts/package.py",
                "scripts/recovery_check.py",
                "build/NX-PortBridge.nro","build/exefs.nsp","build/identity.json","build/probe.nro",

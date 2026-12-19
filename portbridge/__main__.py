@@ -16,7 +16,6 @@ def main():
     sub = parser.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("guard", help="control the independent Windows power request")
     p.add_argument("action", choices=("status", "auto", "start", "stop"), default="status", nargs="?")
-    sub.add_parser("guide", help="print the bundled agent guide without connecting to USB")
     sub.add_parser("update-device", help="upgrade a recognized paired release, keeping backups on SD")
     p = sub.add_parser("config", help="generate local MCP stdio settings")
     mode = p.add_mutually_exclusive_group()
@@ -108,9 +107,6 @@ def main():
     args = parser.parse_args()
     c = args.cmd
     if c == "guard": return power.guard(args.action)
-    if c == "guide":
-        print(clients.guide(), end="")
-        return
     if c == "config": return clients.export_configs() if args.export else clients.config(args.format)
     if c == "report": return reports.report(args.run, args.tail_bytes)
     if c == "frame":

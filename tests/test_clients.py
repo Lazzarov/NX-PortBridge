@@ -38,13 +38,9 @@ class ClientTests(unittest.TestCase):
                 self.assertNotIn("pair.bin", raw)
                 self.assertEqual(json.loads(raw), clients.config(name))
 
-    def test_guide_without_mcp_from_another_directory(self):
+    def test_cli_without_mcp_from_another_directory(self):
         with tempfile.TemporaryDirectory() as temp:
             cli = [sys.executable, "-S", str(ROOT / "nxbridge.py")]
-            output = subprocess.check_output([*cli, "guide"], cwd=temp, encoding="utf-8")
-            self.assertEqual(output, clients.guide())
-            self.assertIn("switch_guide", output)
-            self.assertIn("switch_cancel_test", output)
             result = subprocess.run([*cli, "report", "../other"], cwd=temp, capture_output=True, encoding="utf-8")
             self.assertEqual(result.returncode, 1)
             self.assertIn("error", json.loads(result.stderr))

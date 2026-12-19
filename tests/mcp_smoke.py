@@ -34,21 +34,15 @@ async def check(kind, cwd):
     async with stdio_client(config) as (read, write):
         async with ClientSession(read, write) as session:
             init = await session.initialize()
-            assert "switch_guide" in init.instructions
+            assert "absolute local paths" in init.instructions
             tools = {t.name for t in (await session.list_tools()).tools}
-            guide = await session.call_tool("switch_guide", {})
-            assert not guide.isError and guide.content[0].text == clients.guide()
             assert {"switch_status", "switch_screen", "switch_collect", "switch_frame",
-                    "switch_report", "switch_selftest", "switch_run", "switch_guide",
+                    "switch_report", "switch_selftest", "switch_run",
                     "switch_step", "switch_pc_guard", "switch_sync", "switch_storage", "switch_tail",
                     "switch_history", "switch_restart", "switch_resume", "switch_wait", "switch_verify",
                     "switch_health", "switch_bundle", "switch_compare", "switch_replay",
                     "switch_save_backup", "switch_save_restore"} <= tools
-            assert all(name in guide.content[0].text for name in tools)
-            resources = await session.list_resources()
-            uri = next(r.uri for r in resources.resources if str(r.uri) == clients.GUIDE_URI)
-            assert (await session.read_resource(uri)).contents[0].text == clients.guide()
-            print(f"{kind}: {len(tools)} tools, instructions, guide and resource OK")
+            print(f"{kind}: {len(tools)} tools and instructions OK")
             if kind != "mcp":
                 return
             result = await session.call_tool("switch_status", {})

@@ -1,68 +1,78 @@
-# Подключение ИИ-агентов
+# MCP and CLI clients
 
-NX-PortBridge работает на Windows с локальным USB-подключением к Switch. Агенту нужен клиент MCP с поддержкой запуска локального процесса через stdio либо доступ к терминалу на этом ПК. Для работы через терминал достаточно Python 3.12 и PowerShell. Агент, у которого есть только удалённый HTTP-клиент, напрямую к этой установке не подключится.
+NX-PortBridge provides a local MCP stdio server and a command-line interface. Both use the same paired USB connection and the same report cache. The MCP server must run on the Windows PC that is connected to the Switch.
 
-## Выберите режим установки
+## Choose an installation mode
 
-Запускайте команды из постоянного каталога NX-PortBridge. Если Switch уже сопряжён, используйте прежний каталог. Один ключ и одна папка отчётов будут доступны всем клиентам на этом ПК.
+Run commands from a permanent NX-PortBridge directory.
 
-| Задача | Команда PowerShell |
-|---|---|
-| Сохранить стандартную настройку | `.\scripts\setup.ps1` |
-| Зарегистрировать сервер в Codex | `.\scripts\setup.ps1 -Client Codex` |
-| Подготовить настройки других клиентов без вызова Codex | `.\scripts\setup.ps1 -Client MCP` |
-| Использовать только терминал без установки MCP и создания виртуального окружения | `.\scripts\setup.ps1 -Client CLI` |
+| Use case | PowerShell command |
+| --- | --- |
+| MCP clients | `.\scripts\setup.ps1 -Client MCP` |
+| Terminal only | `.\scripts\setup.ps1 -Client CLI` |
+| Install the Switch files through DBI | Add `-InstallToSwitch` to either command |
 
-Режим Auto выбирает Codex, если его команда найдена, иначе подготавливает универсальную конфигурацию MCP. Если для первого сопряжения нужна запись на карту, добавьте `-InstallToSwitch` при открытом DBI. Для смены клиента повторная запись не требуется. Порядок запуска на консоли описан в [README](../README.md).
+`Auto` is an alias for the generic MCP setup. Changing clients does not require another Switch installation when the paired directory remains the same.
 
-## Codex
+## MCP configuration
 
-Установщик проверяет запись `nx-portbridge`. При совпадении путей он сохраняет существующую регистрацию. Если запись указывает на другую установку или выключена, проверьте `codex mcp get nx-portbridge` перед изменением. После обновления сервера откройте новый чат, чтобы клиент заново запросил инструменты. Дополнительное окно программы держать открытым не требуется.
+After setup, open `.local/clients/`. Each file contains absolute paths to the Python interpreter and `server.py` on this PC. Copy only the `nx-portbridge` entry into the client configuration you use.
 
-## Другие клиенты MCP
+| File | Configuration section |
+| --- | --- |
+| `mcp.json` | `mcpServers` |
+| `vscode.json` | `servers` |
+| `opencode.json` | `mcp.servers` |
+| `stdio.json` | A stdio entry with `type`, `command`, and `args` |
 
-После установки откройте каталог `.local/clients/`. Файлы содержат абсолютные пути к Python и `server.py` на вашем ПК. Скопируйте в конфигурацию клиента только запись `nx-portbridge` в подходящем разделе, сохранив остальные серверы. Внешние конфигурации других приложений установщик не редактирует. После перемещения каталога заново создайте окружение и настройки.
+Supported clients must be able to launch a local stdio process. A remote-only HTTP client cannot reach this installation without a separate relay.
 
-| Файл | Куда добавить запись |
-|---|---|
-| `mcp.json` | Раздел `mcpServers` в [Claude Code](https://code.claude.com/docs/en/mcp), [Gemini CLI](https://geminicli.com/docs/tools/mcp-server/) или [Cursor](https://cursor.com/docs/mcp) |
-| `vscode.json` | Раздел `servers` файла [VS Code mcp.json](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) |
-| `opencode.json` | Раздел `mcp.servers` в [OpenCode v2](https://opencode.ai/docs/mcp-servers/) |
-| `stdio.json` | Отдельная запись с полями `type`, `command` и `args` для ручного ввода |
+Regenerate all formats with
 
-Для повторного экспорта выполните `python -m portbridge config --export`. Для вывода одного фрагмента используйте `python -m portbridge config --format mcp`. Вместо `mcp` допустимы `stdio`, `vscode` и `opencode`. Локальные пути не входят в ZIP и Git. Установка сторонних клиентов не нужна для генерации этих файлов.
+```powershell
+python -m portbridge config --export
+```
 
-После подключения попросите агента вызвать `switch_guide` и `switch_status`. Если клиент поддерживает ресурсы MCP, доступно и руководство `portbridge://docs/agent`. Проверить локальный процесс без активации теста на консоли можно командой `.\.venv\Scripts\python.exe tests\mcp_smoke.py`. Если клиент ограничивает время вызова, для крупных передач предусмотрите несколько минут. В случае тайм-аута агент должен проверить исходное задание перед повтором.
+Generate one format without writing files with
 
-## Агент с терминалом
+```powershell
+python -m portbridge config --format mcp
+```
 
-Из папки порта используйте абсолютный путь к точке входа. Программа сохраняет текущий каталог для относительных путей проекта.
+Run the local protocol smoke test without starting a console test with
 
-~~~powershell
+```powershell
+.\.venv\Scripts\python.exe tests\mcp_smoke.py
+```
+
+## CLI entry point
+
+Use an absolute path when invoking the bridge from another directory.
+
+```powershell
 $bridge = 'C:\Tools\NX-PortBridge\nxbridge.py'
-python $bridge guide
 python $bridge doctor
-python $bridge inspect .\build\demo.nro
-~~~
+python $bridge status
+python $bridge inspect C:\Projects\demo\build\demo.nro
+```
 
-## Сон ПК
+All commands return JSON on success or an error object on failure. Keep the run ID returned by `run` and pass it to later commands.
 
-Защита Windows работает в отдельном процессе. После сопряжения установщик запускает его автоматически. Клиенты MCP используют один процесс для каталога установки. Закрытие клиента или возврат из игры не снимают запрос. Схема питания Windows остаётся прежней. После перезагрузки ПК откройте клиент MCP или запустите защиту через CLI.
+## Windows power guard
 
-| Команда после `python -m portbridge` | Когда использовать |
-|---|---|
-| `guard status` | Проверить режим, связь и поле pc_awake. Состояние обновляется каждые несколько секунд. |
-| `guard auto` | Удерживать ПК после проверки сопряжения. Через 90 секунд отсутствия моста разрешить сон и продолжить ожидание USB, пока ПК включён. |
-| `guard start` | Держать ПК включённым даже без кабеля до ручной остановки. |
-| `guard stop` | Завершить фоновый процесс на ПК, не останавливая Switch. |
-| `stop` | При активной связи завершить сеанс на обеих сторонах и вернуть панель Switch. |
+The power guard runs in a separate process after pairing. It keeps Windows awake during an active session and does not change the saved power plan.
 
-Для наблюдения с выводом статуса доступен `Start-PortBridge.cmd`. Его отдельный запрос действует до закрытия окна, Ctrl+C или команды `watch-stop`. Ручной сон, выключение питания и разряд батареи прерывают работу. Процесс на ПК не будит уже спящий компьютер.
+| Command | Purpose |
+| --- | --- |
+| `guard status` | Show the current mode and connection state |
+| `guard auto` | Follow the paired USB connection |
+| `guard start` | Keep Windows awake until stopped |
+| `guard stop` | Stop the background guard |
+| `stop` | End the active bridge session and restore the Switch panel |
 
-## Что сказать агенту в проекте игры
+Manual sleep, power loss, a reboot, or a full console hang can still interrupt a session.
 
-Этот текст можно вставить в инструкции проекта, даже если исходники NX-PortBridge находятся в другом каталоге.
+## Data handling
 
-> Для аппаратных тестов используй NX-PortBridge. Сначала прочитай switch_guide и проверь switch_status. При работе через терминал прочитай docs/AGENT.md в установке моста. Сохраняй ID каждого прогона и сверяй его после обрыва USB. Проверяй результат по логам и метрикам. Оставляй сервис активным до моей прямой команды остановки.
+The pairing key and generated client paths stay under `.local/` and are excluded from Git and release archives. Do not copy `.local/pair.bin`, user saves, or private reports into a client configuration or a public upload.
 
-Выберите одного агента для управления конкретным прогоном. Остальные могут анализировать уже собранные данные. Не запускайте одну сборку одновременно через два клиента. Процесс MCP работает на этом ПК, но результаты вызовов могут попасть в контекст модели. Передавайте только те данные, которыми разрешено делиться с выбранным агентом.
